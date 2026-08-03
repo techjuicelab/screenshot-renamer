@@ -120,7 +120,9 @@ def build_entries(
             problems.append(f"{source}: 대상 폴더 밖의 경로입니다.")
             continue
         if not source.exists():
-            problems.append(f"{source.name}: 원본 파일이 없습니다.")
+            # Skipped, not a problem. A source that is gone cannot be renamed
+            # and cannot be damaged, so failing the whole batch over it means
+            # one screenshot deleted from Finder blocks every other rename.
             continue
 
         expected_size = row.get("source_size")
@@ -388,14 +390,40 @@ def rollback_journal(journal: Path) -> int:
             f"되돌리기 사전 검사에서 {len(problems)}개 문제가 발견되었습니다.\n{preview}"
         )
 
+    # Leave "completed" before touching anything. `completed_original_paths`
+    # treats a completed journal as proof those screenshots are already renamed
+    # and excludes them from every future apply — so a rollback that dies
+    # halfway would strand the files it just restored: back under their original
+    # names, yet permanently ineligible for renaming. Any status other than
+    # "completed" releases them, which is the safe direction to fail in.
+    document["status"] = "rolling_back"
+    document["rollback_started_at"] = now_text()
+    atomic_json_write(journal, document)
+
     started = time.monotonic()
-    for index, entry in enumerate(to_restore, start=1):
-        os.rename(entry["renamed_path"], entry["original_path"])
-        if index == 1 or index % 25 == 0 or index == len(to_restore):
-            progress(index, len(to_restore), started, "원래 이름 복원")
+    restored = 0
+    try:
+        for index, entry in enumerate(to_restore, start=1):
+            os.rename(entry["renamed_path"], entry["original_path"])
+            restored = index
+            if index == 1 or index % 25 == 0 or index == len(to_restore):
+                progress(index, len(to_restore), started, "원래 이름 복원")
+    except BaseException:
+        document["status"] = "rollback_incomplete"
+        document["restored_count"] = restored
+        document["rollback_elapsed_seconds"] = round(time.monotonic() - started, 3)
+        atomic_json_write(journal, document)
+        print(
+            f"되돌리기가 중단됐습니다: {restored:,}/{len(to_restore):,}개만 복원했습니다. "
+            "다시 실행하면 남은 항목을 이어서 복원합니다.",
+            file=sys.stderr,
+            flush=True,
+        )
+        raise
 
     document["status"] = "rolled_back"
     document["rolled_back_at"] = now_text()
+    document["restored_count"] = restored
     document["rollback_elapsed_seconds"] = round(time.monotonic() - started, 3)
     atomic_json_write(journal, document)
     print(f"완료: {len(to_restore):,}개를 원래 이름으로 복원했습니다.", flush=True)

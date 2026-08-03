@@ -6,6 +6,7 @@ from __future__ import annotations
 import argparse
 import base64
 import json
+import os
 import re
 import subprocess
 import tempfile
@@ -151,6 +152,25 @@ def image_for_ollama(source: Path, temp_dir: Path, max_dimension: int | None) ->
         timeout=180,
     )
     return converted
+
+
+def ollama_url(path: str) -> str:
+    """Honour OLLAMA_HOST, the way the rest of the Ollama ecosystem does.
+
+    The app's Swift client already read this variable and the README already
+    promised it worked, but the engine dialled 127.0.0.1:11434 unconditionally —
+    so pointing at another machine or a non-default port silently analysed
+    against the wrong daemon, or failed with a connection error the setting was
+    supposed to prevent.
+    """
+    raw = (os.environ.get("OLLAMA_HOST") or "").strip()
+    if not raw:
+        base = "http://127.0.0.1:11434"
+    elif raw.startswith(("http://", "https://")):
+        base = raw
+    else:
+        base = f"http://{raw}"
+    return f"{base.rstrip('/')}{path}"
 
 
 def clean_summary(value: str) -> tuple[str, list[str]]:
@@ -381,7 +401,7 @@ def call_ollama(
         "keep_alive": "10m",
     }
     request = urllib.request.Request(
-        "http://127.0.0.1:11434/api/chat",
+        ollama_url("/api/chat"),
         data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
         headers={"Content-Type": "application/json"},
         method="POST",
@@ -434,7 +454,7 @@ def shorten_summary_with_ollama(
         "keep_alive": "10m",
     }
     request = urllib.request.Request(
-        "http://127.0.0.1:11434/api/chat",
+        ollama_url("/api/chat"),
         data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
         headers={"Content-Type": "application/json"},
         method="POST",
@@ -478,7 +498,19 @@ def process(
                     normalization_notes.append("초과 제목을 AI로 의미 축약함")
                 else:
                     normalization_notes.append("초과 제목을 일반어 제거로 의미 축약함")
-                warnings = []
+                # Drop only what the shortening actually fixed, and re-check the
+                # name that is really being kept. Clearing the whole list here
+                # also cleared "제안명에 개인정보 또는 비밀 값으로 보이는
+                # 문자열이 있음" — so a name that was too long *and* looked like
+                # it carried a secret came out unflagged and auto-approved.
+                warnings = [w for w in warnings if "초과 제안" not in w]
+                if SENSITIVE_VALUE.search(summary):
+                    if not any("개인정보" in w for w in warnings):
+                        warnings.append(
+                            "제안명에 개인정보 또는 비밀 값으로 보이는 문자열이 있음"
+                        )
+                else:
+                    warnings = [w for w in warnings if "개인정보" not in w]
         except Exception as error:
             normalization_notes.append(
                 f"AI 의미 축약 실패로 단어 단위 축약 사용: {type(error).__name__}"

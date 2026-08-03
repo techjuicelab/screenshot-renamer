@@ -62,6 +62,9 @@ final class PipelineRunner: ObservableObject {
     @Published private(set) var state: State = .idle
     @Published private(set) var progress = RunProgress()
     @Published private(set) var tail: [String] = []
+    /// Total lines ever seen. `tail.count` stops changing once it hits its cap,
+    /// which is precisely when a long run needs the log view to keep scrolling.
+    @Published private(set) var lineCounter = 0
     @Published var foreignClaim: RunClaim?
 
     private var process: Process?
@@ -77,11 +80,23 @@ final class PipelineRunner: ObservableObject {
     }
 
     /// Returns another live machine's claim, if one exists.
+    /// Encoder and decoder have to agree on dates. They did not: the claim was
+    /// written with `.iso8601` and read with the default strategy, so every
+    /// decode failed and the cross-Mac "already running" warning could never
+    /// appear. One factory now, so the pair cannot drift again.
+    private static func claimCoder() -> (JSONEncoder, JSONDecoder) {
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        return (encoder, decoder)
+    }
+
     static func readForeignClaim(manifest: URL) -> RunClaim? {
         let url = claimURL(forManifest: manifest)
         guard
             let data = try? Data(contentsOf: url),
-            let claim = try? JSONDecoder().decode(RunClaim.self, from: data)
+            let claim = try? claimCoder().1.decode(RunClaim.self, from: data)
         else { return nil }
         if claim.isStale || claim.isThisMachine { return nil }
         return claim
@@ -95,9 +110,7 @@ final class PipelineRunner: ObservableObject {
             model: model,
             updatedAt: Date()
         )
-        let encoder = JSONEncoder()
-        encoder.dateEncodingStrategy = .iso8601
-        if let data = try? encoder.encode(claim) {
+        if let data = try? Self.claimCoder().0.encode(claim) {
             try? data.write(to: claimURL, options: .atomic)
         }
     }
@@ -220,6 +233,7 @@ final class PipelineRunner: ObservableObject {
         for line in chunk.split(separator: "\n", omittingEmptySubsequences: true) {
             let text = String(line)
             tail.append(text)
+            lineCounter += 1
             if tail.count > 400 { tail.removeFirst(tail.count - 400) }
             parse(text)
         }

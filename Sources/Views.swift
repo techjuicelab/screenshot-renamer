@@ -493,9 +493,14 @@ struct NextStepsCard: View {
                 .help(tr("파일은 하나도 바꾸지 않고 문제만 확인합니다.",
                          "Changes nothing. Runs every check the real rename runs."))
                 Button(tr("이름 바꾸기", "Rename")) { confirmApply = true }
-                    .disabled(state.runner.isRunning || working || state.applicableCount == 0)
-                    .help(tr("되돌리기 기록을 저장한 뒤 실제 파일명을 바꿉니다.",
-                             "Saves a rollback record, then renames the real files."))
+                    .disabled(state.runner.isRunning || working
+                              || state.applicableCount == 0
+                              || !state.blockingRows.isEmpty)
+                    .help(state.blockingRows.isEmpty
+                          ? tr("되돌리기 기록을 저장한 뒤 실제 파일명을 바꿉니다.",
+                               "Saves a rollback record, then renames the real files.")
+                          : tr("오류가 남은 \(Fmt.count(state.blockingRows.count))개 때문에 전체가 중단됩니다. 다시 분석하거나 제외하세요.",
+                               "\(Fmt.count(state.blockingRows.count)) unresolved errors would abort the whole batch. Re-analyze or exclude them."))
             }
 
             Divider()
@@ -543,6 +548,10 @@ struct NextStepsCard: View {
     /// What the third step is actually offering. A review table can be mostly
     /// history: after a rename the rows stay but the files they name are gone.
     private var applyDetail: String {
+        if !state.blockingRows.isEmpty {
+            return tr("오류가 남은 \(Fmt.count(state.blockingRows.count))개를 먼저 정리해야 합니다",
+                      "\(Fmt.count(state.blockingRows.count)) unresolved errors must be cleared first")
+        }
         if state.applicableCount == 0 {
             return state.appliedCount > 0
                 ? tr("\(Fmt.count(state.appliedCount))개 모두 적용을 마쳤습니다",
@@ -647,9 +656,12 @@ struct ReviewPane: View {
             case .needsAttention: matchesFilter = row.needsReview || row.hasError
             }
             guard matchesFilter else { return false }
+            // Search what the card shows. Matching only `proposed` meant typing
+            // the name you had just edited found nothing.
             return query.isEmpty
                 || row.original.localizedCaseInsensitiveContains(query)
                 || row.proposed.localizedCaseInsensitiveContains(query)
+                || state.effectiveName(for: row).localizedCaseInsensitiveContains(query)
         }
     }
 
@@ -669,11 +681,29 @@ struct ReviewPane: View {
                                       "\(Fmt.count(state.appliedCount)) names are already on the files. See the past ones from the ⋯ menu."),
                            tint: Theme.pass)
             } else if filtered.isEmpty {
-                emptyState(icon: "checkmark.circle",
-                           title: tr("확인할 항목이 없습니다", "Nothing to check"),
-                           detail: tr("모든 제안이 통과했습니다. ‘실행’에서 이름 바꾸기를 눌러도 됩니다.",
-                                      "Every proposal passed. You can rename from the Run pane."),
-                           tint: Theme.pass)
+                // Say why the list is empty. The all-clear sentence is only
+                // true when nothing is filtering — a search with no hits, or
+                // the Errors tab on a clean batch, is not "every proposal
+                // passed".
+                if !query.isEmpty {
+                    emptyState(icon: "magnifyingglass",
+                               title: tr("검색 결과가 없습니다", "No matches"),
+                               detail: tr("‘\(query)’와 일치하는 파일명이 없습니다.",
+                                          "No filename matches “\(query)”."),
+                               tint: .secondary)
+                } else if filter == .errors {
+                    emptyState(icon: "checkmark.circle",
+                               title: tr("오류가 없습니다", "No errors"),
+                               detail: tr("분석에 실패한 항목이 없습니다.",
+                                          "Nothing failed to analyze."),
+                               tint: Theme.pass)
+                } else {
+                    emptyState(icon: "checkmark.circle",
+                               title: tr("확인할 항목이 없습니다", "Nothing to check"),
+                               detail: tr("모든 제안이 통과했습니다. ‘실행’에서 이름 바꾸기를 눌러도 됩니다.",
+                                          "Every proposal passed. You can rename from the Run pane."),
+                               tint: Theme.pass)
+                }
             } else {
                 ScrollView {
                     LazyVStack(spacing: 8) {
@@ -933,7 +963,10 @@ struct RenameCard: View {
     @ViewBuilder private var excludeButton: some View {
         // Nothing to exclude once the rename has happened; the only honest
         // action left on an applied row is rolling the whole batch back.
-        if !row.hasError, !editing, !applied {
+        //
+        // Error rows *do* get the control: an unresolved error aborts the whole
+        // apply, so excluding it is the one way to clear the blocker from here.
+        if !editing, !applied {
             Button {
                 state.setSkipped(row, !skipped)
             } label: {
@@ -987,8 +1020,12 @@ struct ReviewPreview: View {
 
     var body: some View {
         VStack(spacing: 0) {
+            // Close lives outside the `if`. It used to sit inside `header(row)`,
+            // so when the list shrank under an open sheet — excluding the last
+            // flagged row does exactly that — the view fell to the else branch
+            // and took the only way out with it.
+            topBar
             if let row {
-                header(row)
                 FullPreviewImage(candidates: candidates(row))
                     .padding(.horizontal, 20)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -999,24 +1036,31 @@ struct ReviewPreview: View {
             }
         }
         .frame(minWidth: 860, idealWidth: 1080, minHeight: 620, idealHeight: 820)
+        .onChange(of: rows.count) { _, count in
+            if count == 0 { dismiss() } else { index = min(index, count - 1) }
+        }
         // Keyed on the row, not on `onAppear`. The sheet can be built before the
         // review table has finished loading, and a one-shot `onAppear` then ran
         // against an empty list and left the name field blank for good.
         .task(id: row?.id) { syncDraft() }
     }
 
-    private func header(_ row: ReviewRow) -> some View {
+    private var topBar: some View {
         HStack(alignment: .firstTextBaseline, spacing: 10) {
             VStack(alignment: .leading, spacing: 3) {
-                FilenameView(name: row.original, isProposal: false, size: 12)
-                if !row.rationale.isEmpty {
-                    Text(row.rationale).font(.system(size: 11)).foregroundStyle(.secondary)
-                        .lineLimit(2).fixedSize(horizontal: false, vertical: true)
+                if let row {
+                    FilenameView(name: row.original, isProposal: false, size: 12)
+                    if !row.rationale.isEmpty {
+                        Text(row.rationale).font(.system(size: 11)).foregroundStyle(.secondary)
+                            .lineLimit(2).fixedSize(horizontal: false, vertical: true)
+                    }
                 }
             }
             Spacer(minLength: 8)
-            Text("\(index + 1) / \(rows.count)")
-                .font(.system(size: 11)).foregroundStyle(.secondary).monospacedDigit()
+            if !rows.isEmpty {
+                Text("\(min(index + 1, rows.count)) / \(rows.count)")
+                    .font(.system(size: 11)).foregroundStyle(.secondary).monospacedDigit()
+            }
             Button(tr("닫기", "Close")) { dismiss() }
                 .keyboardShortcut(.cancelAction)
         }
@@ -1349,7 +1393,8 @@ struct LogPane: View {
                         .strokeBorder(Theme.hairline, lineWidth: 1))
                 .padding(.horizontal, Theme.gutter)
                 .padding(.bottom, 24)
-                .onChange(of: state.runner.tail.count) { _, count in
+                .onChange(of: state.runner.lineCounter) { _, _ in
+                    let count = state.runner.tail.count
                     guard follow, count > 0 else { return }
                     withAnimation { proxy.scrollTo(count - 1, anchor: .bottom) }
                 }

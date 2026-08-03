@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import atexit
 import csv
 import fcntl
 import json
@@ -84,6 +85,12 @@ def read_latest(jsonl_path: Path) -> dict[str, dict]:
 
 
 def reusable_completed_result(row: dict) -> bool:
+    # An excluded screenshot is finished work by definition — someone looked at
+    # it and said "leave this one alone". Re-analyzing it would append a fresh
+    # row after the exclusion, and since the last row wins, the exclusion would
+    # vanish and the file would be renamed. Terminal, before any other test.
+    if row.get("skip"):
+        return True
     summary = row.get("summary", "")
     if row.get("pipeline_version") == PIPELINE_VERSION:
         return bool(row.get("suggested_name") and not row.get("error"))
@@ -353,6 +360,21 @@ def main() -> int:
     jsonl_path.parent.mkdir(parents=True, exist_ok=True)
     csv_path.parent.mkdir(parents=True, exist_ok=True)
     lock_path = jsonl_path.with_suffix(jsonl_path.suffix + ".lock")
+
+    # The review table is rewritten every ten items and once at the end, so
+    # stopping in between left up to nine finished analyses in the manifest but
+    # missing from the CSV — and the app reads the CSV, so a rename could apply
+    # names the review screen had never shown. Registered rather than wrapped in
+    # try/finally so it also covers the SIGTERM and SIGHUP handlers, which raise
+    # SystemExit from arbitrary points inside the loop. Rewriting from the
+    # manifest is idempotent, so running on the normal path too costs nothing.
+    def flush_review_table() -> None:
+        try:
+            write_csv(jsonl_path, csv_path)
+        except OSError as error:
+            report(f"검토표를 저장하지 못했습니다: {error}", error=True)
+
+    atexit.register(flush_review_table)
 
     with lock_path.open("w", encoding="utf-8") as lock_handle:
         try:

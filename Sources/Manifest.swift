@@ -73,6 +73,8 @@ enum ManifestStore {
     enum WriteError: LocalizedError {
         case unknownSource(String)
         case unwritable(String)
+        case emptyName(String)
+        case tooLong(String, Int)
 
         var errorDescription: String? {
             switch self {
@@ -82,8 +84,25 @@ enum ManifestStore {
             case .unwritable(let detail):
                 return tr("변경 예정표에 쓰지 못했습니다: \(detail)",
                           "Could not write to the manifest: \(detail)")
+            case .emptyName(let name):
+                return tr("\(name)의 이름이 비어 있어 저장하지 않았습니다.",
+                          "Refused to save an empty name for \(name).")
+            case .tooLong(let name, let bytes):
+                return tr("이름이 너무 깁니다 (\(bytes)/\(maxNameBytes)바이트). 더 짧게 지어 주세요: \(name)",
+                          "That name is too long (\(bytes)/\(maxNameBytes) bytes). Try a shorter one: \(name)")
             }
         }
+    }
+
+    /// macOS stores filenames decomposed and caps them at 255 bytes in that
+    /// form, which `apply_renames.py` checks too. A single over-long name is
+    /// not a local problem there: `build_entries` collects it as a *problem*
+    /// and raises, so one hand-typed Korean name can block the whole batch.
+    /// Catching it at the keyboard beats failing at apply time.
+    static let maxNameBytes = 255
+
+    static func nameBytes(_ name: String) -> Int {
+        name.decomposedStringWithCanonicalMapping.utf8.count
     }
 
     /// Appends one override row, built by copying the screenshot's last row and
@@ -109,6 +128,17 @@ enum ManifestStore {
         // Excluding keeps the name. Blanking it would fail the same reuse check
         // in the other direction — an empty `suggested_name` reads as "never
         // finished", and the screenshot would be re-analyzed on every run.
+        //
+        // Enforced rather than documented: the comment above was already here
+        // when a caller passed "" for an exclusion and silently un-excluded the
+        // file. An invariant only one side honours is not an invariant.
+        guard !suggestedName.isEmpty else {
+            throw WriteError.emptyName(originalName)
+        }
+        let bytes = nameBytes(suggestedName)
+        guard bytes <= maxNameBytes else {
+            throw WriteError.tooLong(suggestedName, bytes)
+        }
         row["suggested_name"] = suggestedName
         row["skip"] = skip
         row["override"] = true

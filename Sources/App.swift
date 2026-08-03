@@ -110,6 +110,9 @@ final class AppState: ObservableObject {
                 reloadRows()
             }
         }
+        // `.task` can run more than once for one window; without this each pass
+        // left another live timer behind, each firing its own refresh.
+        pollTimer?.invalidate()
         pollTimer = Timer.scheduledTimer(withTimeInterval: 20, repeats: true) { [weak self] _ in
             Task { @MainActor in
                 guard let self, !self.runner.isRunning else { return }
@@ -189,8 +192,14 @@ final class AppState: ObservableObject {
         writeOverride(row, name: cleaned, skip: false)
     }
 
+    /// Excluding carries the name forward. Blanking it looks harmless and is
+    /// not: an empty `suggested_name` fails the pipeline's reuse check, the
+    /// screenshot is re-analyzed, and the fresh analysis row lands *after* the
+    /// override — dropping the `skip` flag and renaming the one file the user
+    /// explicitly took out of the batch. `Manifest.write` says exactly this;
+    /// this call site used to ignore it.
     func setSkipped(_ row: ReviewRow, _ skip: Bool) {
-        writeOverride(row, name: skip ? "" : effectiveName(for: row), skip: skip)
+        writeOverride(row, name: effectiveName(for: row), skip: skip)
     }
 
     /// Restores whatever the model last proposed, by writing the analysis name
@@ -224,7 +233,13 @@ final class AppState: ObservableObject {
     /// it runs on the main actor, and this one can hold thousands of files.
     func rescanFolder() async {
         let folder = config.folder
-        let analyzed = Set(rows.map(\.original.precomposedStringWithCanonicalMapping))
+        // Mirrors the pipeline's own reuse rule. A row that errored, or that
+        // produced no name, is not finished work — the next run picks it up
+        // again, so counting it as analyzed made the Run pane announce
+        // "0 대기 / 모두 분석했습니다" over screenshots it was about to redo.
+        let analyzed = Set(
+            rows.filter { !$0.hasError && !$0.proposed.isEmpty }
+                .map(\.original.precomposedStringWithCanonicalMapping))
         let tally = await Task.detached(priority: .utility) {
             FolderScan.tally(in: folder, analyzed: analyzed)
         }.value
@@ -251,6 +266,14 @@ final class AppState: ObservableObject {
     }
 
     var appliedCount: Int { rows.filter { isApplied($0) }.count }
+
+    /// Rows that make `apply_renames.py` refuse the *entire* batch rather than
+    /// skip themselves: a leftover analysis error, or no name to rename to.
+    /// The pipeline collects these as problems and raises, so the app must not
+    /// present Rename as available while one is outstanding.
+    var blockingRows: [ReviewRow] {
+        openRows.filter { !isSkipped($0) && ($0.hasError || $0.proposed.isEmpty) }
+    }
 
     /// What the review screen is actually for: proposals not yet acted on.
     var openRows: [ReviewRow] { rows.filter { !isApplied($0) } }
