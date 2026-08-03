@@ -37,6 +37,12 @@ enum FolderScan {
         var candidates = 0
         /// Of those, the ones with no row in the review table yet.
         var pending = 0
+        /// Every filename present, NFC-normalized. Lets the review screen tell
+        /// which proposals still have a file to rename — a row whose original
+        /// is gone was already applied, and counting it as pending work is how
+        /// the confirm dialog came to promise 1,624 renames when the honest
+        /// answer was zero.
+        var presentNames: Set<String> = []
     }
 
     /// Top level only, matching the pipeline's own `root.iterdir()`.
@@ -54,7 +60,9 @@ enum FolderScan {
             return Tally()
         }
         var result = Tally()
+        result.presentNames.reserveCapacity(names.count)
         for name in names {
+            result.presentNames.insert(name.precomposedStringWithCanonicalMapping)
             let ext = (name as NSString).pathExtension.lowercased()
             guard supportedExtensions.contains(ext), isAutoNamed(name) else { continue }
             result.candidates += 1

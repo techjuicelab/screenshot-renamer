@@ -485,13 +485,7 @@ struct NextStepsCard: View {
 
             Divider()
 
-            step(3,
-                 title: tr("적용", "Apply"),
-                 detail: state.skippedCount > 0
-                    ? tr("\(Fmt.count(state.applicableCount))개를 바꿉니다 · 제외 \(Fmt.count(state.skippedCount))개",
-                         "Renames \(Fmt.count(state.applicableCount)) · \(Fmt.count(state.skippedCount)) excluded")
-                    : tr("되돌리기 기록을 먼저 저장한 뒤 실제 파일명을 바꿉니다",
-                         "Writes a rollback record first, then renames the real files")) {
+            step(3, title: tr("적용", "Apply"), detail: applyDetail) {
                 Button(tr("사전 검사", "Pre-flight")) {
                     Task { working = true; await state.applyRenames(execute: false); working = false }
                 }
@@ -546,14 +540,46 @@ struct NextStepsCard: View {
         }
     }
 
-    /// The dialog has to name the real count, not the table's row count: rows
-    /// excluded on the review screen are not part of what is about to happen.
+    /// What the third step is actually offering. A review table can be mostly
+    /// history: after a rename the rows stay but the files they name are gone.
+    private var applyDetail: String {
+        if state.applicableCount == 0 {
+            return state.appliedCount > 0
+                ? tr("\(Fmt.count(state.appliedCount))개 모두 적용을 마쳤습니다",
+                     "All \(Fmt.count(state.appliedCount)) have already been applied")
+                : tr("바꿀 항목이 없습니다", "Nothing to rename")
+        }
+        var text = tr("\(Fmt.count(state.applicableCount))개를 바꿉니다",
+                      "Renames \(Fmt.count(state.applicableCount))")
+        if state.appliedCount > 0 {
+            text += tr(" · 적용 완료 \(Fmt.count(state.appliedCount))개",
+                       " · \(Fmt.count(state.appliedCount)) already applied")
+        }
+        if state.skippedCount > 0 {
+            text += tr(" · 제외 \(Fmt.count(state.skippedCount))개",
+                       " · \(Fmt.count(state.skippedCount)) excluded")
+        }
+        return text
+    }
+
+    /// The dialog has to name the real count, not the table's row count.
+    ///
+    /// It used to say `rows.count`, which counts proposals rather than pending
+    /// work — so a table of 1,624 rows that had all been applied months ago
+    /// announced "1,624개의 파일명을 바꿉니다" when the pipeline would have
+    /// renamed nothing at all. A confirmation that overstates what it is about
+    /// to do is worse than no confirmation.
     private var applyMessage: String {
         var text = tr("\(Fmt.count(state.applicableCount))개의 파일명을 바꿉니다.",
                       "\(Fmt.count(state.applicableCount)) files will be renamed.")
-        if state.reviewCount > 0 {
-            text += tr(" 검토 표시된 \(Fmt.count(state.reviewCount))개도 포함됩니다.",
-                       " That includes \(Fmt.count(state.reviewCount)) flagged for a look.")
+        let flagged = state.rows.filter { $0.needsReview && state.isApplicable($0) }.count
+        if flagged > 0 {
+            text += tr(" 검토 표시된 \(Fmt.count(flagged))개도 포함됩니다.",
+                       " That includes \(Fmt.count(flagged)) flagged for a look.")
+        }
+        if state.appliedCount > 0 {
+            text += tr(" 이미 적용된 \(Fmt.count(state.appliedCount))개는 건드리지 않습니다.",
+                       " The \(Fmt.count(state.appliedCount)) already applied are untouched.")
         }
         if state.skippedCount > 0 {
             text += tr(" 제외한 \(Fmt.count(state.skippedCount))개는 그대로 둡니다.",
@@ -606,9 +632,14 @@ struct ReviewPane: View {
     // model already said which ones it was unsure about.
     @State private var filter: ReviewFilter = .needsAttention
     @State private var previewIndex: Int?
+    // Applied rows are history, not work. They stay in the manifest forever, so
+    // without this a folder renamed months ago greets you with a thousand
+    // decisions you already made.
+    @State private var showApplied = false
 
     private var filtered: [ReviewRow] {
-        state.rows.filter { row in
+        let base = showApplied ? state.rows : state.openRows
+        return base.filter { row in
             let matchesFilter: Bool
             switch filter {
             case .all: matchesFilter = true
@@ -631,6 +662,12 @@ struct ReviewPane: View {
                            detail: tr("‘실행’에서 분석을 시작하면 여기에 쌓입니다.",
                                       "Start an analysis on the Run pane and they appear here."),
                            tint: .secondary)
+            } else if state.openRows.isEmpty && !showApplied {
+                emptyState(icon: "checkmark.seal",
+                           title: tr("모두 적용을 마쳤습니다", "Everything has been applied"),
+                           detail: tr("\(Fmt.count(state.appliedCount))개의 이름이 이미 파일에 반영됐습니다. ⋯ 메뉴에서 지난 내역을 볼 수 있습니다.",
+                                      "\(Fmt.count(state.appliedCount)) names are already on the files. See the past ones from the ⋯ menu."),
+                           tint: Theme.pass)
             } else if filtered.isEmpty {
                 emptyState(icon: "checkmark.circle",
                            title: tr("확인할 항목이 없습니다", "Nothing to check"),
@@ -666,13 +703,18 @@ struct ReviewPane: View {
     /// Edits and exclusions only appear once they exist — a row of zeroes would
     /// be noise on the common path.
     private var reviewTally: String {
+        let open = state.openRows.count
         var parts = [
-            tr("전체 \(Fmt.count(state.rows.count))", "\(Fmt.count(state.rows.count)) total"),
+            tr("남은 항목 \(Fmt.count(open))", "\(Fmt.count(open)) open"),
             tr("검토 \(Fmt.count(state.reviewCount))", "\(Fmt.count(state.reviewCount)) to check"),
         ]
         if state.errorCount > 0 {
             parts.append(tr("오류 \(Fmt.count(state.errorCount))",
                             "\(Fmt.count(state.errorCount)) errors"))
+        }
+        if state.appliedCount > 0 {
+            parts.append(tr("적용됨 \(Fmt.count(state.appliedCount))",
+                            "\(Fmt.count(state.appliedCount)) applied"))
         }
         if state.editedCount > 0 {
             parts.append(tr("수정 \(Fmt.count(state.editedCount))",
@@ -704,6 +746,8 @@ struct ReviewPane: View {
                 .font(.system(size: 11)).foregroundStyle(.secondary).monospacedDigit()
 
             Menu {
+                Toggle(tr("적용 완료된 항목도 보기", "Show applied items"), isOn: $showApplied)
+                Divider()
                 Button(tr("새로고침", "Refresh")) { state.reloadRows() }
                 Button(tr("CSV를 Finder에서 보기", "Reveal CSV in Finder")) {
                     state.revealInFinder(state.config.reviewCSVURL(for: state.config.selectedModel))
@@ -749,6 +793,7 @@ struct RenameCard: View {
 
     private var name: String { state.effectiveName(for: row) }
     private var skipped: Bool { state.isSkipped(row) }
+    private var applied: Bool { state.isApplied(row) }
     private var edited: Bool { !skipped && name != row.proposed }
 
     /// Before the rename the file answers to `original`; after it, to the name
@@ -792,7 +837,9 @@ struct RenameCard: View {
             Spacer(minLength: 8)
 
             VStack(alignment: .trailing, spacing: 4) {
-                if skipped {
+                if applied {
+                    Chip(text: tr("적용됨", "Applied"), tone: .success, icon: "checkmark")
+                } else if skipped {
                     Chip(text: tr("제외됨", "Excluded"), tone: .neutral, icon: "minus.circle")
                 } else if edited {
                     Chip(text: tr("수정함", "Edited"), tone: .accent, icon: "pencil")
@@ -872,9 +919,11 @@ struct RenameCard: View {
                 .padding(.horizontal, -5).padding(.vertical, -2)
             }
             .buttonStyle(.plain)
-            .disabled(skipped)
+            .disabled(skipped || applied)
             .onHover { hoveringName = $0 }
-            .help(tr("클릭해서 이름 고치기", "Click to edit this name"))
+            .help(applied
+                  ? tr("이미 적용된 이름입니다", "This name is already on the file")
+                  : tr("클릭해서 이름 고치기", "Click to edit this name"))
         }
     }
 
@@ -882,7 +931,9 @@ struct RenameCard: View {
     /// control on the card, and it must not read as a trash can — nothing here
     /// deletes a screenshot, it only leaves one out of the rename.
     @ViewBuilder private var excludeButton: some View {
-        if !row.hasError, !editing {
+        // Nothing to exclude once the rename has happened; the only honest
+        // action left on an applied row is rolling the whole batch back.
+        if !row.hasError, !editing, !applied {
             Button {
                 state.setSkipped(row, !skipped)
             } label: {

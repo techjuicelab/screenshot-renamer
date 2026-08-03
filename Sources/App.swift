@@ -21,6 +21,8 @@ final class AppState: ObservableObject {
     /// those the current model has no proposal for yet.
     @Published var candidateCount = 0
     @Published var pendingCount = 0
+    /// Every filename currently in the folder, NFC-normalized.
+    @Published var presentNames: Set<String> = []
     @Published var latestJournal: (url: URL, date: Date)?
     /// Measured pace for the selected model, read back out of its manifest.
     @Published var throughput: Throughput?
@@ -78,8 +80,11 @@ final class AppState: ObservableObject {
 
     // MARK: - Derived counts
 
-    var reviewCount: Int { rows.filter(\.needsReview).count }
-    var errorCount: Int { rows.filter(\.hasError).count }
+    /// Counted over rows still awaiting a decision. A badge that keeps showing
+    /// 202 for a batch renamed months ago is asking for attention it does not
+    /// need.
+    var reviewCount: Int { openRows.filter { $0.needsReview && !isSkipped($0) }.count }
+    var errorCount: Int { openRows.filter(\.hasError).count }
     var analyzedCount: Int { rows.count }
 
     /// Candidates that already have a proposal. The complement of `pendingCount`
@@ -172,7 +177,7 @@ final class AppState: ObservableObject {
     }
 
     /// Rows that `이름 바꾸기` would actually touch.
-    var applicableCount: Int { max(0, rows.count - skippedCount) }
+    var applicableCount: Int { rows.filter { isApplicable($0) }.count }
 
     func editProposal(_ row: ReviewRow, to name: String) {
         let cleaned = ManifestStore.sanitize(name, keepingExtensionOf: row.original)
@@ -225,7 +230,30 @@ final class AppState: ObservableObject {
         }.value
         candidateCount = tally.candidates
         pendingCount = tally.pending
+        presentNames = tally.presentNames
     }
+
+    /// The folder listing that `isApplied` reads. Until the first scan lands it
+    /// is empty, and an empty set would declare every row already renamed —
+    /// blanking the review list for a moment on every launch.
+    private var scanReady: Bool { !presentNames.isEmpty }
+
+    /// This row's rename already happened: the file no longer answers to the
+    /// name the row was written under. `apply_renames.py` skips these, so
+    /// nothing in the UI should count them as work.
+    func isApplied(_ row: ReviewRow) -> Bool {
+        scanReady && !presentNames.contains(row.original.precomposedStringWithCanonicalMapping)
+    }
+
+    /// True while this row is still something `이름 바꾸기` would act on.
+    func isApplicable(_ row: ReviewRow) -> Bool {
+        !isApplied(row) && !isSkipped(row) && !row.hasError && !row.proposed.isEmpty
+    }
+
+    var appliedCount: Int { rows.filter { isApplied($0) }.count }
+
+    /// What the review screen is actually for: proposals not yet acted on.
+    var openRows: [ReviewRow] { rows.filter { !isApplied($0) } }
 
     func reloadRows() {
         rows = ReviewTable.load(config.reviewCSVURL(for: config.selectedModel))
