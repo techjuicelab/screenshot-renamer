@@ -129,6 +129,9 @@ struct FilenameView: View {
     let name: String
     var isProposal: Bool
     var size: CGFloat = 11.5
+    /// Off where the filename is also a tap target — text selection swallows
+    /// the tap, and a name you cannot click is worse than one you cannot select.
+    var selectable: Bool = true
 
     private var parts: (prefix: String, body: String) {
         // Proposals look like 20260321-220352_요약설명.png
@@ -139,14 +142,23 @@ struct FilenameView: View {
                 String(name[name.index(after: underscore)...]))
     }
 
-    var body: some View {
+    /// The two `textSelection` values are different concrete types, so this
+    /// branches instead of feeding a ternary to one modifier.
+    @ViewBuilder var body: some View {
+        if selectable {
+            styled.textSelection(.enabled)
+        } else {
+            styled.textSelection(.disabled)
+        }
+    }
+
+    private var styled: some View {
         let p = parts
-        (
+        return (
             Text(p.prefix).foregroundStyle(.tertiary)
             + Text(p.body).foregroundStyle(isProposal ? .primary : .secondary)
         )
         .font(.system(size: size, design: .monospaced))
-        .textSelection(.enabled)
         .lineLimit(2)
         .truncationMode(.middle)
     }

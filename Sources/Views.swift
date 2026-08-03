@@ -589,6 +589,7 @@ struct ReviewPane: View {
     // Defaults to the flagged subset: nobody reads a thousand proposals, and the
     // model already said which ones it was unsure about.
     @State private var filter: ReviewFilter = .needsAttention
+    @State private var previewIndex: Int?
 
     private var filtered: [ReviewRow] {
         state.rows.filter { row in
@@ -623,14 +624,26 @@ struct ReviewPane: View {
             } else {
                 ScrollView {
                     LazyVStack(spacing: 8) {
-                        ForEach(filtered) { row in
-                            RenameCard(row: row, folder: state.config.folder)
+                        ForEach(Array(filtered.enumerated()), id: \.element.id) { index, row in
+                            RenameCard(row: row, folder: state.config.folder) {
+                                previewIndex = index
+                            }
                         }
                     }
                     .padding(.horizontal, Theme.gutter)
                     .padding(.bottom, 24)
                 }
             }
+        }
+        .sheet(isPresented: Binding(
+            get: { previewIndex != nil },
+            set: { if !$0 { previewIndex = nil } }
+        )) {
+            ReviewPreview(rows: filtered,
+                          index: Binding(get: { previewIndex ?? 0 },
+                                         set: { previewIndex = $0 }),
+                          folder: state.config.folder)
+                .environmentObject(state)
         }
     }
 
@@ -710,10 +723,12 @@ struct ReviewPane: View {
 struct RenameCard: View {
     let row: ReviewRow
     let folder: URL
+    var onPreview: () -> Void = {}
 
     @EnvironmentObject var state: AppState
     @State private var editing = false
     @State private var draft = ""
+    @State private var hoveringName = false
     @FocusState private var focused: Bool
 
     private var name: String { state.effectiveName(for: row) }
@@ -731,7 +746,13 @@ struct RenameCard: View {
 
     var body: some View {
         HStack(alignment: .top, spacing: 11) {
-            ScreenshotThumbnail(candidates: candidates)
+            // The thumbnail is the shortcut to actually seeing the screenshot.
+            // Judging a name against a 56-point tile is not review.
+            Button(action: onPreview) {
+                ScreenshotThumbnail(candidates: candidates)
+            }
+            .buttonStyle(.plain)
+            .help(tr("클릭하면 크게 봅니다", "Click to view it large"))
 
             VStack(alignment: .leading, spacing: 5) {
                 FilenameView(name: row.original, isProposal: false)
@@ -770,7 +791,8 @@ struct RenameCard: View {
                 if !row.privacy.isEmpty {
                     Chip(text: row.privacy, tone: .neutral, icon: "eye.slash")
                 }
-                actions
+                Spacer(minLength: 6)
+                excludeButton
             }
         }
         .cardSurface(padding: 12)
@@ -796,6 +818,10 @@ struct RenameCard: View {
         }
     }
 
+    /// The proposed name *is* the edit control — clicking it starts editing.
+    /// A separate pencil button sat a few points from the exclude button, and
+    /// two small glyphs that close together are a misclick waiting to happen
+    /// when one of them takes a file out of the batch.
     @ViewBuilder private var proposalLine: some View {
         if editing {
             HStack(spacing: 6) {
@@ -806,51 +832,213 @@ struct RenameCard: View {
                     .font(.system(size: 11.5, design: .monospaced))
                     .focused($focused)
                     .onSubmit(commit)
-                Button(tr("저장", "Save"), action: commit).controlSize(.small)
+                Button(tr("저장", "Save"), action: commit)
+                    .controlSize(.small).keyboardShortcut(.defaultAction)
                 Button(tr("취소", "Cancel")) { editing = false }.controlSize(.small)
             }
         } else {
-            HStack(alignment: .top, spacing: 6) {
-                Image(systemName: "arrow.turn.down.right")
-                    .font(.system(size: 9)).foregroundStyle(.tertiary).padding(.top, 2)
-                FilenameView(name: name, isProposal: true)
-                    .strikethrough(skipped, color: .secondary)
+            Button(action: beginEditing) {
+                HStack(alignment: .top, spacing: 6) {
+                    Image(systemName: "arrow.turn.down.right")
+                        .font(.system(size: 9)).foregroundStyle(.tertiary).padding(.top, 2)
+                    FilenameView(name: name, isProposal: true, selectable: false)
+                        .strikethrough(skipped, color: .secondary)
+                    if hoveringName, !skipped {
+                        Image(systemName: "pencil")
+                            .font(.system(size: 9)).foregroundStyle(Theme.accent).padding(.top, 2)
+                    }
+                    Spacer(minLength: 0)
+                }
+                .padding(.horizontal, 5).padding(.vertical, 2)
+                .background(
+                    RoundedRectangle(cornerRadius: 5)
+                        .fill(hoveringName && !skipped ? Theme.accent.opacity(0.10) : .clear))
+                .padding(.horizontal, -5).padding(.vertical, -2)
             }
+            .buttonStyle(.plain)
+            .disabled(skipped)
+            .onHover { hoveringName = $0 }
+            .help(tr("클릭해서 이름 고치기", "Click to edit this name"))
         }
     }
 
-    @ViewBuilder private var actions: some View {
+    /// Red and worded, not a bare glyph. "Exclude" is the only destructive-ish
+    /// control on the card, and it must not read as a trash can — nothing here
+    /// deletes a screenshot, it only leaves one out of the rename.
+    @ViewBuilder private var excludeButton: some View {
         if !row.hasError, !editing {
-            HStack(spacing: 4) {
-                Button {
-                    draft = name
-                    editing = true
-                    focused = true
-                } label: {
-                    Image(systemName: "pencil")
+            Button {
+                state.setSkipped(row, !skipped)
+            } label: {
+                HStack(spacing: 3) {
+                    Image(systemName: skipped ? "arrow.uturn.backward" : "xmark.circle")
+                    Text(skipped ? tr("되돌리기", "Undo") : tr("제외", "Exclude"))
                 }
-                .buttonStyle(.borderless)
-                .help(tr("이름 고치기", "Edit this name"))
-                .disabled(skipped)
-
-                Button {
-                    state.setSkipped(row, !skipped)
-                } label: {
-                    Image(systemName: skipped ? "arrow.uturn.backward" : "minus.circle")
-                }
-                .buttonStyle(.borderless)
-                .help(skipped
-                      ? tr("다시 포함하기", "Include again")
-                      : tr("이 파일은 바꾸지 않기", "Leave this file alone"))
+                .font(.system(size: 10, weight: .medium))
             }
-            .font(.system(size: 11))
-            .foregroundStyle(.secondary)
+            .buttonStyle(.plain)
+            .foregroundStyle(skipped ? Color.secondary : Theme.failure)
+            .help(skipped
+                  ? tr("다시 이름 변경 대상에 넣습니다.", "Put this back in the rename.")
+                  : tr("이 파일만 이름을 바꾸지 않습니다. 파일은 지워지지 않습니다.",
+                       "Leaves this one file alone. Nothing is deleted."))
         }
+    }
+
+    private func beginEditing() {
+        draft = name
+        editing = true
+        focused = true
     }
 
     private func commit() {
         state.editProposal(row, to: draft)
         editing = false
+    }
+}
+
+/// The screen where review actually happens: the picture at a size you can read,
+/// the name under it, and the two decisions — accept, or change it — in reach
+/// without going back to the list.
+struct ReviewPreview: View {
+    let rows: [ReviewRow]
+    @Binding var index: Int
+    let folder: URL
+
+    @EnvironmentObject var state: AppState
+    @Environment(\.dismiss) private var dismiss
+    @State private var draft = ""
+    @FocusState private var focused: Bool
+
+    private var row: ReviewRow? { rows.indices.contains(index) ? rows[index] : nil }
+
+    private func candidates(_ row: ReviewRow) -> [URL] {
+        [row.original, state.effectiveName(for: row)]
+            .filter { !$0.isEmpty }
+            .map { folder.appendingPathComponent($0) }
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            if let row {
+                header(row)
+                FullPreviewImage(candidates: candidates(row))
+                    .padding(.horizontal, 20)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                footer(row)
+            } else {
+                Text(tr("표시할 항목이 없습니다.", "Nothing to show."))
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+        }
+        .frame(minWidth: 860, idealWidth: 1080, minHeight: 620, idealHeight: 820)
+        // Keyed on the row, not on `onAppear`. The sheet can be built before the
+        // review table has finished loading, and a one-shot `onAppear` then ran
+        // against an empty list and left the name field blank for good.
+        .task(id: row?.id) { syncDraft() }
+    }
+
+    private func header(_ row: ReviewRow) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 10) {
+            VStack(alignment: .leading, spacing: 3) {
+                FilenameView(name: row.original, isProposal: false, size: 12)
+                if !row.rationale.isEmpty {
+                    Text(row.rationale).font(.system(size: 11)).foregroundStyle(.secondary)
+                        .lineLimit(2).fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            Spacer(minLength: 8)
+            Text("\(index + 1) / \(rows.count)")
+                .font(.system(size: 11)).foregroundStyle(.secondary).monospacedDigit()
+            Button(tr("닫기", "Close")) { dismiss() }
+                .keyboardShortcut(.cancelAction)
+        }
+        .padding(.horizontal, 20)
+        .padding(.top, 18)
+        .padding(.bottom, 12)
+    }
+
+    private func footer(_ row: ReviewRow) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            if !row.warnings.isEmpty {
+                Text(row.warnings).font(.system(size: 11)).foregroundStyle(Theme.review)
+            }
+
+            HStack(spacing: 8) {
+                Image(systemName: "arrow.turn.down.right")
+                    .font(.system(size: 10)).foregroundStyle(.tertiary)
+                TextField("", text: $draft)
+                    .textFieldStyle(.roundedBorder)
+                    .font(.system(size: 12, design: .monospaced))
+                    .focused($focused)
+                    .onSubmit { commit(row) }
+                    .disabled(state.isSkipped(row))
+                Button(tr("저장", "Save")) { commit(row) }
+                    .disabled(state.isSkipped(row) || draft == state.effectiveName(for: row))
+            }
+
+            HStack(spacing: 8) {
+                Button {
+                    state.setSkipped(row, !state.isSkipped(row))
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: state.isSkipped(row)
+                              ? "arrow.uturn.backward" : "xmark.circle")
+                        Text(state.isSkipped(row)
+                             ? tr("제외 되돌리기", "Undo exclude")
+                             : tr("제외", "Exclude"))
+                    }
+                }
+                .buttonStyle(.plain)
+                .font(.system(size: 11, weight: .medium))
+                .foregroundStyle(state.isSkipped(row) ? Color.secondary : Theme.failure)
+
+                if state.effectiveName(for: row) != row.proposed, !state.isSkipped(row) {
+                    Button(tr("모델 제안으로", "Model's name")) {
+                        state.resetOverride(row)
+                        draft = row.proposed
+                    }
+                    .buttonStyle(.link).font(.system(size: 11))
+                }
+
+                Spacer()
+
+                Button {
+                    state.revealInFinder(
+                        ScreenshotThumbnail.firstReadable(candidates(row)) ?? folder)
+                } label: {
+                    Image(systemName: "folder")
+                }
+                .buttonStyle(.borderless)
+                .help(tr("Finder에서 보기", "Reveal in Finder"))
+
+                // Arrow keys rather than a modifier chord: this is a list you
+                // walk through, and the hands should stay off the mouse.
+                Button {
+                    index = max(0, index - 1)
+                } label: { Image(systemName: "chevron.left") }
+                    .keyboardShortcut(.leftArrow, modifiers: [])
+                    .disabled(index == 0)
+                Button {
+                    index = min(rows.count - 1, index + 1)
+                } label: { Image(systemName: "chevron.right") }
+                    .keyboardShortcut(.rightArrow, modifiers: [])
+                    .disabled(index >= rows.count - 1)
+            }
+        }
+        .padding(.horizontal, 20)
+        .padding(.top, 14)
+        .padding(.bottom, 18)
+    }
+
+    private func syncDraft() {
+        guard let row else { return }
+        draft = state.effectiveName(for: row)
+        focused = false
+    }
+
+    private func commit(_ row: ReviewRow) {
+        state.editProposal(row, to: draft)
     }
 }
 

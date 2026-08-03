@@ -18,14 +18,21 @@ private let thumbnailCache: NSCache<NSString, NSImage> = {
 }()
 
 enum Thumbnailer {
-    static func cached(_ url: URL) -> NSImage? {
-        thumbnailCache.object(forKey: url.path as NSString)
+    /// Keyed by size as well as path. Keying on path alone meant the 56-point
+    /// row thumbnail satisfied the request for a full-window preview, and the
+    /// preview opened as a blurry postage stamp.
+    private static func key(_ url: URL, _ maxPixel: Int) -> NSString {
+        "\(url.path)|\(maxPixel)" as NSString
+    }
+
+    static func cached(_ url: URL, maxPixel: Int) -> NSImage? {
+        thumbnailCache.object(forKey: key(url, maxPixel))
     }
 
     /// Runs off the main actor. Returns nil for anything unreadable, which
     /// includes the ordinary case of an iCloud file that is not downloaded yet.
     static func load(_ url: URL, maxPixel: Int) async -> NSImage? {
-        if let hit = cached(url) { return hit }
+        if let hit = cached(url, maxPixel: maxPixel) { return hit }
         let path = url.path
         let image = await Task.detached(priority: .utility) { () -> NSImage? in
             guard FileManager.default.fileExists(atPath: path) else { return nil }
@@ -42,8 +49,59 @@ enum Thumbnailer {
             return NSImage(cgImage: cgImage,
                            size: NSSize(width: cgImage.width, height: cgImage.height))
         }.value
-        if let image { thumbnailCache.setObject(image, forKey: path as NSString) }
+        if let image { thumbnailCache.setObject(image, forKey: key(url, maxPixel)) }
         return image
+    }
+}
+
+/// Full-size render for the preview sheet. Separate from `ScreenshotThumbnail`
+/// because it has to fill whatever space it is given rather than hold a fixed
+/// square, and because a miss here deserves an explanation rather than a glyph.
+struct FullPreviewImage: View {
+    let candidates: [URL]
+
+    @State private var image: NSImage?
+    @State private var resolved = false
+
+    private var key: String { candidates.map(\.path).joined(separator: "\u{1}") }
+
+    var body: some View {
+        ZStack {
+            RoundedRectangle(cornerRadius: Theme.cardRadius)
+                .fill(Color.primary.opacity(0.05))
+            if let image {
+                Image(nsImage: image)
+                    .resizable()
+                    .aspectRatio(contentMode: .fit)
+                    .clipShape(RoundedRectangle(cornerRadius: Theme.cardRadius))
+            } else if resolved {
+                VStack(spacing: 8) {
+                    Image(systemName: "photo.badge.exclamationmark")
+                        .font(.system(size: 28)).foregroundStyle(.tertiary)
+                    Text(tr("이 파일을 읽을 수 없습니다. iCloud에서 아직 내려받지 않았거나, 이 폴더에 대한 접근 권한이 없을 수 있습니다.",
+                            "Could not read this file. It may not be downloaded from iCloud yet, or the app may not have access to this folder."))
+                        .font(.system(size: 11)).foregroundStyle(.secondary)
+                        .multilineTextAlignment(.center)
+                }
+                .padding(24)
+            } else {
+                ProgressView().controlSize(.small)
+            }
+        }
+        .overlay(
+            RoundedRectangle(cornerRadius: Theme.cardRadius)
+                .strokeBorder(Theme.hairline, lineWidth: 1))
+        .task(id: key) {
+            resolved = false
+            image = nil
+            for candidate in candidates {
+                if let loaded = await Thumbnailer.load(candidate, maxPixel: 2400) {
+                    image = loaded
+                    break
+                }
+            }
+            resolved = true
+        }
     }
 }
 
@@ -88,7 +146,7 @@ struct ScreenshotThumbnail: View {
                     .strokeBorder(Theme.hairline, lineWidth: 1))
             .task(id: key) {
                 for candidate in candidates {
-                    if let hit = Thumbnailer.cached(candidate) {
+                    if let hit = Thumbnailer.cached(candidate, maxPixel: Int(side * 3)) {
                         image = hit
                         return
                     }
