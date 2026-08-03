@@ -80,7 +80,20 @@ else
   echo "warning:   icon.png missing — building without an app icon"
 fi
 
-codesign --force --sign - "$APP"
+# Prefer a stable local identity over ad-hoc. It is the difference between
+# macOS asking for folder access once and asking after every single build:
+# ad-hoc pins the designated requirement to the code hash itself
+# (`designated => cdhash H"…"`), so a rebuilt binary is an app TCC has never
+# seen. A certificate moves the requirement onto the certificate, which does
+# not change when the code does. Run ./tools/make-signing-cert.sh to create one.
+SIGN_IDENTITY="${SIGN_IDENTITY:-TechJuice Local Code Signing}"
+if security find-identity -v -p codesigning 2>/dev/null | grep -qF "$SIGN_IDENTITY"; then
+  codesign --force --sign "$SIGN_IDENTITY" "$APP"
+  STABLE_IDENTITY=1
+else
+  codesign --force --sign - "$APP"
+  STABLE_IDENTITY=0
+fi
 
 NEW_CDHASH=$(codesign -dvvv "$APP" 2>&1 | awk -F= '/^CDHash/{print $2}')
 OLD_CDHASH=$(codesign -dvvv "$HOME/Applications/$APP" 2>&1 | awk -F= '/^CDHash/{print $2}')
@@ -97,12 +110,19 @@ rm -rf "$APP"
 echo "installed: $HOME/Applications/$APP"
 echo "launch:    open \"\$HOME/Applications/$APP\""
 
-# Ad-hoc signing changes the CDHash whenever the binary changes, which
-# invalidates TCC grants (this app reads folders macOS protects) while System
-# Settings still shows them enabled. Reset only when the code actually changed.
-if [ "$NEW_CDHASH" != "$OLD_CDHASH" ]; then
-  tccutil reset All "$BUNDLE_ID" >/dev/null 2>&1 || true
-  echo "note:      binary changed — permissions reset, first run will prompt again"
+if [ "$STABLE_IDENTITY" = "1" ]; then
+  # Nothing to reset: the grant is tied to the certificate, so it outlives the
+  # rebuild. Resetting here would recreate the very prompt the identity removes.
+  echo "signed:    $SIGN_IDENTITY — 폴더 접근 권한이 재빌드를 넘어 유지됩니다"
 else
-  echo "note:      binary unchanged — existing permissions kept"
+  # Ad-hoc signing changes the CDHash whenever the binary changes, which
+  # invalidates TCC grants (this app reads folders macOS protects) while System
+  # Settings still shows them enabled. Reset only when the code actually changed.
+  if [ "$NEW_CDHASH" != "$OLD_CDHASH" ]; then
+    tccutil reset All "$BUNDLE_ID" >/dev/null 2>&1 || true
+    echo "note:      binary changed — permissions reset, first run will prompt again"
+    echo "hint:      ./tools/make-signing-cert.sh 를 한 번 실행하면 매번 묻지 않습니다"
+  else
+    echo "note:      binary unchanged — existing permissions kept"
+  fi
 fi
