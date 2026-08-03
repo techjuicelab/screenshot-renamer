@@ -115,14 +115,47 @@ def quality_score(result: dict) -> float:
     return score
 
 
+LENGTH_TRUNCATION_MARKER = "초과 제안을"
+
+
+def is_length_truncation(warning: str) -> bool:
+    """A warning that says only 'the name was too long, so it was shortened'."""
+    return LENGTH_TRUNCATION_MARKER in warning
+
+
 def needs_retry(result: dict) -> bool:
+    """Should this image be read a second time, at its original resolution?
+
+    A retry helps when the model missed something that was on the screen: a
+    vague name, a phrase that trails off, a suspected secret. It cannot help
+    when the name was merely too long. Length is the model writing too much,
+    and the retry hands it *more* pixels, not fewer — and `clean_summary` has
+    already produced a valid shortened name by the time we get here.
+
+    Measured over 1,624 screenshots: 218 retries were triggered by a length
+    truncation alone. 158 of them (72%) overflowed again on the second pass,
+    and the names that did change were about as often worse as better. They
+    cost 80 minutes of a 9.7 hour run.
+
+    The row still carries the warning and still shows up as needing review —
+    only the second inference is skipped.
+    """
     if "error" in result:
         return True
-    return (
-        result.get("review_required", True)
-        or float(result.get("confidence", 0)) < 0.82
-        or bool(result.get("warnings"))
-    )
+
+    warnings = result.get("warnings", [])
+    rereadable = [w for w in warnings if not is_length_truncation(w)]
+    if rereadable:
+        return True
+    if float(result.get("confidence", 0)) < 0.82:
+        return True
+    if not result.get("review_required", True):
+        return False
+    # The engine also raises `review_required` whenever any warning exists, so
+    # a length-only truncation arrives here with nothing new to say. A bare
+    # `review_required` with no warnings behind it is the model's own doubt,
+    # which a closer look can genuinely resolve.
+    return not warnings
 
 
 def run_engine(
