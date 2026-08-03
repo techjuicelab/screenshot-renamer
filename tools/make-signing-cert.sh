@@ -75,8 +75,14 @@ security add-trusted-cert -r trustRoot -p codeSign -k "$KEYCHAIN" "$TMP/cert.pem
 if security find-identity -v -p codesigning | grep -qF "$NAME"; then
   echo
   echo "완료: $NAME"
-  echo "이제 ./build.sh 가 이 인증서로 서명하고, 폴더 접근 권한은 재빌드를 넘어 유지됩니다."
-  echo "바꾼 직후 첫 실행에서만 한 번 더 물어봅니다 (서명 주체가 바뀌었으므로)."
+  echo
+  echo "다음 빌드에서 키체인 창이 한 번 뜹니다:"
+  echo "  codesign wants to access key \"id\" in your keychain"
+  echo "  → [Always Allow] 를 누르고 로그인 암호를 입력하세요."
+  echo "     [Allow] 를 누르면 빌드할 때마다 같은 창이 다시 뜹니다."
+  echo
+  echo "그 뒤로는 ./build.sh 가 이 인증서로 서명하고, 폴더 접근 권한이 재빌드를 넘어 유지됩니다."
+  echo "서명 주체가 바뀌므로 앱 첫 실행에서만 폴더 접근을 한 번 더 물어봅니다."
 else
   echo "실패: 인증서를 만들었지만 코드 서명용으로 인식되지 않습니다." >&2
   exit 1
