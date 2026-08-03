@@ -1,0 +1,15 @@
+ScreenshotRenamer.app/
+.DS_Store
+*.o
+
+# Pipeline state. None of this is source — and the manifests and review tables
+# hold the filenames and summaries of real screenshots, which is exactly the
+# kind of thing that should never reach a public remote.
+.screenshot-renamer/
+dry-run-*.jsonl
+dry-run-*.csv
+dry-run-*.claim.json
+rename-rollback-*
+screenshot-renamer.log
+__pycache__/
+*.pyc
