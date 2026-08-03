@@ -200,7 +200,7 @@ final class AppState: ObservableObject {
         do {
             try ManifestStore.write(
                 originalName: row.original, suggestedName: name, skip: skip,
-                manifest: manifest, index: manifestIndex)
+                manifest: manifest)
             Task { await reloadManifest(force: true) }
         } catch {
             show(error.localizedDescription, isError: true)

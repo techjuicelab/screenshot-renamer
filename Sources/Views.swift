@@ -235,9 +235,13 @@ struct RunHeroCard: View {
                 counter(progress.review, tr("검토", "to check"), Theme.review)
                 counter(progress.errors, tr("오류", "errors"), Theme.failure)
                 Spacer(minLength: 8)
-                if let eta = progress.etaHours, running {
-                    Text(Fmt.remaining(hours: eta))
-                        .font(.system(size: 11)).foregroundStyle(.secondary)
+                if running {
+                    // The counters restart at zero for each run, and with the
+                    // big number showing "1 / 15" that read as though the 505
+                    // rows already in the review table had been thrown away.
+                    // Saying they are still there costs one line.
+                    Text(runningTally)
+                        .font(.system(size: 11)).foregroundStyle(.secondary).monospacedDigit()
                 } else if !running, state.candidateCount > 0 {
                     Text(tr("정리 대상 \(Fmt.count(state.candidateCount))개 중 \(Fmt.count(state.analyzedCandidateCount))개 분석함",
                             "\(Fmt.count(state.analyzedCandidateCount)) of \(Fmt.count(state.candidateCount)) candidates analyzed"))
@@ -249,6 +253,18 @@ struct RunHeroCard: View {
             stateMessage
         }
         .heroSurface()
+    }
+
+    private var runningTally: String {
+        var parts: [String] = []
+        if state.analyzedCount > 0 {
+            parts.append(tr("검토표 \(Fmt.count(state.analyzedCount))개 그대로 있음",
+                            "\(Fmt.count(state.analyzedCount)) already in the review list"))
+        }
+        if let eta = progress.etaHours {
+            parts.append(Fmt.remaining(hours: eta))
+        }
+        return parts.joined(separator: " · ")
     }
 
     @ViewBuilder private var headline: some View {

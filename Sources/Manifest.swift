@@ -20,17 +20,15 @@ struct ManifestOverride {
 }
 
 struct ManifestIndex {
-    /// NFC basename → the exact `source` string the manifest stores.
-    var sourcePaths: [String: String] = [:]
-    /// NFC basename → byte size recorded at analysis time, if any.
-    var sourceSizes: [String: Int] = [:]
     /// NFC basename → the override in effect, if the last row is one.
     var overrides: [String: ManifestOverride] = [:]
-
-    var isEmpty: Bool { sourcePaths.isEmpty }
 }
 
 enum ManifestStore {
+
+    private static func key(forSource source: String) -> String {
+        (source as NSString).lastPathComponent.precomposedStringWithCanonicalMapping
+    }
 
     static func load(manifest: URL) -> ManifestIndex {
         guard let data = try? Data(contentsOf: manifest, options: .mappedIfSafe) else {
@@ -42,23 +40,34 @@ enum ManifestStore {
                 let row = try? JSONSerialization.jsonObject(with: Data(line)) as? [String: Any],
                 let source = row["source"] as? String
             else { continue }
-            let key = (source as NSString).lastPathComponent.precomposedStringWithCanonicalMapping
-            index.sourcePaths[key] = source
-            if let size = (row["source_size"] as? NSNumber)?.intValue {
-                index.sourceSizes[key] = size
-            }
             // Last row wins, matching the Python. A later analysis row clears an
             // earlier override, which is the correct reading: re-analyzing a
             // screenshot supersedes what was typed for the previous proposal.
             if row["override"] as? Bool == true {
-                index.overrides[key] = ManifestOverride(
+                index.overrides[key(forSource: source)] = ManifestOverride(
                     suggestedName: row["suggested_name"] as? String ?? "",
                     skip: row["skip"] as? Bool ?? false)
             } else {
-                index.overrides[key] = nil
+                index.overrides[key(forSource: source)] = nil
             }
         }
         return index
+    }
+
+    /// The last complete row recorded for a screenshot, whatever wrote it.
+    private static func lastRow(forOriginal name: String, manifest: URL) -> [String: Any]? {
+        guard let data = try? Data(contentsOf: manifest, options: .mappedIfSafe) else { return nil }
+        let wanted = name.precomposedStringWithCanonicalMapping
+        var found: [String: Any]?
+        for line in data.split(separator: UInt8(ascii: "\n"), omittingEmptySubsequences: true) {
+            guard
+                let row = try? JSONSerialization.jsonObject(with: Data(line)) as? [String: Any],
+                let source = row["source"] as? String,
+                key(forSource: source) == wanted
+            else { continue }
+            found = row
+        }
+        return found
     }
 
     enum WriteError: LocalizedError {
@@ -77,38 +86,41 @@ enum ManifestStore {
         }
     }
 
-    /// Appends one override row. `suggestedName` is ignored when `skip` is set.
+    /// Appends one override row, built by copying the screenshot's last row and
+    /// changing only what the person changed.
+    ///
+    /// Copying rather than composing a fresh row is the whole correctness story.
+    /// A hand-built row lacked `pipeline_version`, which made
+    /// `reusable_completed_result` fall through to the oldest reuse rules and
+    /// decide the screenshot was not finished — so the next run re-analyzed it
+    /// and appended a fresh analysis *after* the override, silently discarding
+    /// the name the user had typed. Inheriting the row keeps the version, the
+    /// rationale, the metrics and the size guard intact.
     static func write(
         originalName: String,
         suggestedName: String,
         skip: Bool,
-        manifest: URL,
-        index: ManifestIndex
+        manifest: URL
     ) throws {
-        let key = originalName.precomposedStringWithCanonicalMapping
-        guard let source = index.sourcePaths[key] else {
+        guard var row = lastRow(forOriginal: originalName, manifest: manifest) else {
             throw WriteError.unknownSource(originalName)
         }
 
-        var row: [String: Any] = [
-            "source": source,
-            "suggested_name": suggestedName,
-            "override": true,
-            "overridden_at": ISO8601DateFormatter().string(from: Date()),
-            // The row came from a person looking at the picture. Nothing about
-            // it needs a second opinion.
-            "review_required": false,
-            "confidence": 1.0,
-            "warnings": [],
-        ]
-        if skip {
-            row["skip"] = true
-        }
-        // Carrying this forward keeps the "file changed since analysis" guard
-        // alive for edited rows; dropping it would quietly disable the check.
-        if let size = index.sourceSizes[key] {
-            row["source_size"] = size
-        }
+        // Excluding keeps the name. Blanking it would fail the same reuse check
+        // in the other direction — an empty `suggested_name` reads as "never
+        // finished", and the screenshot would be re-analyzed on every run.
+        row["suggested_name"] = suggestedName
+        row["skip"] = skip
+        row["override"] = true
+        row["overridden_at"] = ISO8601DateFormatter().string(from: Date())
+        // A person looked at the picture and decided. Nothing here needs a
+        // second opinion, and no warning survives the decision.
+        row["review_required"] = false
+        row["warnings"] = []
+        row["summary"] = summary(from: suggestedName)
+        // An edited name supersedes whatever went wrong during analysis.
+        row["error"] = nil
+        row.removeValue(forKey: "error")
 
         guard
             let data = try? JSONSerialization.data(withJSONObject: row, options: [.sortedKeys]),
@@ -126,6 +138,16 @@ enum ManifestStore {
         } catch {
             throw WriteError.unwritable(error.localizedDescription)
         }
+    }
+
+    /// The descriptive middle of a filename: `20260724-223556_설명.png` → `설명`.
+    /// The review table and the pipeline's own reuse checks both read this
+    /// field, so an override that changed only `suggested_name` would leave the
+    /// two disagreeing about what the screenshot is.
+    private static func summary(from suggestedName: String) -> String {
+        let stem = (suggestedName as NSString).deletingPathExtension
+        guard let underscore = stem.firstIndex(of: "_") else { return stem }
+        return String(stem[stem.index(after: underscore)...])
     }
 
     /// Normalizes what a person typed into something the pipeline will accept:
