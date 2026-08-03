@@ -87,6 +87,11 @@ def build_entries(
         source = Path(row["source"])
         if str(source) in already_applied:
             continue
+        # An explicit "leave this one alone" from the review screen. Kept
+        # distinct from a missing name, which is a fault worth stopping the
+        # whole batch over.
+        if row.get("skip"):
+            continue
         proposed = row.get("suggested_name", "")
         if row.get("error"):
             problems.append(f"{source.name}: 분석 오류가 남아 있습니다.")
@@ -206,6 +211,41 @@ def progress(index: int, total: int, started: float, verb: str) -> None:
         f"남은 시간 약 {eta:.1f}초",
         flush=True,
     )
+
+
+def preflight(root: Path, manifest: Path, journal_dir: Path) -> int:
+    """Report what `apply --execute` would do, without touching anything.
+
+    `build_entries` already performs every check that matters — missing
+    sources, unsafe names, byte-length limits, destinations that already exist,
+    case- and Unicode-insensitive collisions — and raises with the full list if
+    any fail. Running it and stopping is therefore a complete rehearsal.
+
+    This exists because the app has always had a "pre-flight" button, and
+    without a mode to call it simply exited with "실제 작업에는 --execute 옵션이
+    필요합니다": the one button whose whole promise was *checking before
+    committing* did no checking at all.
+    """
+    entries = build_entries(root, manifest, completed_original_paths(journal_dir))
+    if not entries:
+        print("변경할 스크린샷이 없습니다.", flush=True)
+        return 0
+
+    review_count = sum(entry["review_required"] for entry in entries)
+    skipped = sum(1 for row in latest_manifest_rows(manifest) if row.get("skip"))
+
+    print(f"사전 검사 통과: 문제 없음", flush=True)
+    print(f"변경 예정 {len(entries):,}개 (검토 표시 포함 {review_count:,}개)", flush=True)
+    if skipped:
+        print(f"제외됨 {skipped:,}개", flush=True)
+    print("", flush=True)
+    print("변경 예시:", flush=True)
+    for entry in entries[:5]:
+        print(f"  {entry['original_name']}", flush=True)
+        print(f"    -> {entry['renamed_name']}", flush=True)
+    if len(entries) > 5:
+        print(f"  그 외 {len(entries) - 5:,}개", flush=True)
+    return 0
 
 
 def apply_manifest(root: Path, manifest: Path, journal_dir: Path) -> int:
@@ -371,14 +411,21 @@ def main() -> int:
     apply_parser.add_argument("--manifest", type=Path, required=True)
     apply_parser.add_argument("--journal-dir", type=Path, required=True)
     apply_parser.add_argument("--execute", action="store_true")
+    apply_parser.add_argument("--dry-run", action="store_true")
 
     rollback_parser = subparsers.add_parser("rollback")
     rollback_parser.add_argument("--journal", type=Path, required=True)
     rollback_parser.add_argument("--execute", action="store_true")
     args = parser.parse_args()
 
+    if args.command == "apply" and getattr(args, "dry_run", False):
+        return preflight(
+            args.root.resolve(strict=True),
+            args.manifest.resolve(strict=True),
+            args.journal_dir.resolve(strict=True),
+        )
     if not args.execute:
-        raise SystemExit("실제 작업에는 --execute 옵션이 필요합니다.")
+        raise SystemExit("실제 작업에는 --execute 또는 --dry-run 옵션이 필요합니다.")
     if args.command == "apply":
         return apply_manifest(
             args.root.resolve(strict=True),

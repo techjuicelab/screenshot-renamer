@@ -261,17 +261,18 @@ enum ApplyResult {
 
 @MainActor
 enum RenameActions {
-    /// Runs apply_renames.py. `execute: false` is the pipeline's own dry check.
+    /// Runs apply_renames.py. Without `execute` this is `--dry-run`, which
+    /// performs every check the real run performs and then stops.
     static func apply(config: ConfigStore, model: String, execute: Bool) async -> ApplyResult {
         guard let script = config.script("apply_renames.py") else { return .failure(missingScript) }
         config.ensureWorkDir()
-        var args = [
+        let args = [
             script.path, "apply",
             "--root", config.folder.path,
             "--manifest", config.manifestURL(for: model).path,
             "--journal-dir", config.workDir.path,
+            execute ? "--execute" : "--dry-run",
         ]
-        if execute { args.append("--execute") }
         return await run(python: args, cwd: config.folder)
     }
 

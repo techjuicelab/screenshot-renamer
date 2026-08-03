@@ -471,14 +471,21 @@ struct NextStepsCard: View {
 
             step(3,
                  title: tr("적용", "Apply"),
-                 detail: tr("되돌리기 기록을 먼저 저장한 뒤 실제 파일명을 바꿉니다",
-                            "Writes a rollback record first, then renames the real files")) {
+                 detail: state.skippedCount > 0
+                    ? tr("\(Fmt.count(state.applicableCount))개를 바꿉니다 · 제외 \(Fmt.count(state.skippedCount))개",
+                         "Renames \(Fmt.count(state.applicableCount)) · \(Fmt.count(state.skippedCount)) excluded")
+                    : tr("되돌리기 기록을 먼저 저장한 뒤 실제 파일명을 바꿉니다",
+                         "Writes a rollback record first, then renames the real files")) {
                 Button(tr("사전 검사", "Pre-flight")) {
                     Task { working = true; await state.applyRenames(execute: false); working = false }
                 }
                 .disabled(state.runner.isRunning || working || state.rows.isEmpty)
+                .help(tr("파일은 하나도 바꾸지 않고 문제만 확인합니다.",
+                         "Changes nothing. Runs every check the real rename runs."))
                 Button(tr("이름 바꾸기", "Rename")) { confirmApply = true }
-                    .disabled(state.runner.isRunning || working || state.rows.isEmpty)
+                    .disabled(state.runner.isRunning || working || state.applicableCount == 0)
+                    .help(tr("되돌리기 기록을 저장한 뒤 실제 파일명을 바꿉니다.",
+                             "Saves a rollback record, then renames the real files."))
             }
 
             Divider()
@@ -510,8 +517,7 @@ struct NextStepsCard: View {
             }
             Button(tr("취소", "Cancel"), role: .cancel) {}
         } message: {
-            Text(tr("검토 표시된 \(Fmt.count(state.reviewCount))개도 함께 바뀝니다. 되돌리기 기록을 먼저 저장합니다.",
-                    "This includes the \(Fmt.count(state.reviewCount)) flagged for a look. A rollback record is saved first."))
+            Text(applyMessage)
         }
         .confirmationDialog(
             tr("가장 최근 기록으로 파일명을 되돌립니다.", "Restore the names from the latest record."),
@@ -522,6 +528,23 @@ struct NextStepsCard: View {
             }
             Button(tr("취소", "Cancel"), role: .cancel) {}
         }
+    }
+
+    /// The dialog has to name the real count, not the table's row count: rows
+    /// excluded on the review screen are not part of what is about to happen.
+    private var applyMessage: String {
+        var text = tr("\(Fmt.count(state.applicableCount))개의 파일명을 바꿉니다.",
+                      "\(Fmt.count(state.applicableCount)) files will be renamed.")
+        if state.reviewCount > 0 {
+            text += tr(" 검토 표시된 \(Fmt.count(state.reviewCount))개도 포함됩니다.",
+                       " That includes \(Fmt.count(state.reviewCount)) flagged for a look.")
+        }
+        if state.skippedCount > 0 {
+            text += tr(" 제외한 \(Fmt.count(state.skippedCount))개는 그대로 둡니다.",
+                       " The \(Fmt.count(state.skippedCount)) you excluded stay as they are.")
+        }
+        return text + tr(" 되돌리기 기록을 먼저 저장합니다.",
+                         " A rollback record is saved first.")
     }
 
     private func step(
@@ -611,6 +634,28 @@ struct ReviewPane: View {
         }
     }
 
+    /// Edits and exclusions only appear once they exist — a row of zeroes would
+    /// be noise on the common path.
+    private var reviewTally: String {
+        var parts = [
+            tr("전체 \(Fmt.count(state.rows.count))", "\(Fmt.count(state.rows.count)) total"),
+            tr("검토 \(Fmt.count(state.reviewCount))", "\(Fmt.count(state.reviewCount)) to check"),
+        ]
+        if state.errorCount > 0 {
+            parts.append(tr("오류 \(Fmt.count(state.errorCount))",
+                            "\(Fmt.count(state.errorCount)) errors"))
+        }
+        if state.editedCount > 0 {
+            parts.append(tr("수정 \(Fmt.count(state.editedCount))",
+                            "\(Fmt.count(state.editedCount)) edited"))
+        }
+        if state.skippedCount > 0 {
+            parts.append(tr("제외 \(Fmt.count(state.skippedCount))",
+                            "\(Fmt.count(state.skippedCount)) excluded"))
+        }
+        return parts.joined(separator: " · ")
+    }
+
     private var toolbar: some View {
         HStack(spacing: 10) {
             Picker("", selection: $filter) {
@@ -626,8 +671,7 @@ struct ReviewPane: View {
 
             Spacer(minLength: 8)
 
-            Text(tr("전체 \(Fmt.count(state.rows.count)) · 검토 \(Fmt.count(state.reviewCount)) · 오류 \(Fmt.count(state.errorCount))",
-                    "\(Fmt.count(state.rows.count)) total · \(Fmt.count(state.reviewCount)) to check · \(Fmt.count(state.errorCount)) errors"))
+            Text(reviewTally)
                 .font(.system(size: 11)).foregroundStyle(.secondary).monospacedDigit()
 
             Menu {
@@ -668,11 +712,19 @@ struct RenameCard: View {
     let folder: URL
 
     @EnvironmentObject var state: AppState
+    @State private var editing = false
+    @State private var draft = ""
+    @FocusState private var focused: Bool
 
-    /// Before the rename the file answers to `original`; after it, to
-    /// `proposed`. Both are offered so the row keeps its picture either way.
+    private var name: String { state.effectiveName(for: row) }
+    private var skipped: Bool { state.isSkipped(row) }
+    private var edited: Bool { !skipped && name != row.proposed }
+
+    /// Before the rename the file answers to `original`; after it, to the name
+    /// that will be applied. Both are offered so the row keeps its picture
+    /// either way.
     private var candidates: [URL] {
-        [row.original, row.proposed]
+        [row.original, name]
             .filter { !$0.isEmpty }
             .map { folder.appendingPathComponent($0) }
     }
@@ -687,19 +739,15 @@ struct RenameCard: View {
                 if row.hasError {
                     Text(row.error).font(.system(size: 11)).foregroundStyle(Theme.failure)
                 } else {
-                    HStack(alignment: .top, spacing: 6) {
-                        Image(systemName: "arrow.turn.down.right")
-                            .font(.system(size: 9)).foregroundStyle(.tertiary).padding(.top, 2)
-                        FilenameView(name: row.proposed, isProposal: true)
-                    }
-                    if !row.rationale.isEmpty {
+                    proposalLine
+                    if !row.rationale.isEmpty, !editing {
                         Text(row.rationale)
                             .font(.system(size: 11)).foregroundStyle(.secondary)
                             .lineLimit(2)
                     }
                 }
 
-                if !row.warnings.isEmpty {
+                if !row.warnings.isEmpty, !editing {
                     Text(row.warnings).font(.system(size: 10)).foregroundStyle(Theme.review)
                 }
             }
@@ -707,18 +755,26 @@ struct RenameCard: View {
             Spacer(minLength: 8)
 
             VStack(alignment: .trailing, spacing: 4) {
-                Chip(text: row.statusLabel,
-                     tone: row.hasError ? .danger : (row.needsReview ? .warning : .success))
-                if let confidence = row.confidence {
+                if skipped {
+                    Chip(text: tr("제외됨", "Excluded"), tone: .neutral, icon: "minus.circle")
+                } else if edited {
+                    Chip(text: tr("수정함", "Edited"), tone: .accent, icon: "pencil")
+                } else {
+                    Chip(text: row.statusLabel,
+                         tone: row.hasError ? .danger : (row.needsReview ? .warning : .success))
+                }
+                if let confidence = row.confidence, !edited, !skipped {
                     Text(String(format: "%.2f", confidence))
                         .font(.system(size: 10, design: .monospaced)).foregroundStyle(.tertiary)
                 }
                 if !row.privacy.isEmpty {
                     Chip(text: row.privacy, tone: .neutral, icon: "eye.slash")
                 }
+                actions
             }
         }
         .cardSurface(padding: 12)
+        .opacity(skipped ? 0.55 : 1)
         .contextMenu {
             Button(tr("Finder에서 보기", "Reveal in Finder")) {
                 if let url = ScreenshotThumbnail.firstReadable(candidates) {
@@ -726,12 +782,75 @@ struct RenameCard: View {
                 }
             }
             .disabled(ScreenshotThumbnail.firstReadable(candidates) == nil)
-            Button(tr("제안된 이름 복사", "Copy proposed name")) {
+            Button(tr("이름 복사", "Copy name")) {
                 NSPasteboard.general.clearContents()
-                NSPasteboard.general.setString(row.proposed, forType: .string)
+                NSPasteboard.general.setString(name, forType: .string)
             }
-            .disabled(row.proposed.isEmpty)
+            .disabled(name.isEmpty)
+            if edited {
+                Divider()
+                Button(tr("모델 제안으로 되돌리기", "Restore the model's name")) {
+                    state.resetOverride(row)
+                }
+            }
         }
+    }
+
+    @ViewBuilder private var proposalLine: some View {
+        if editing {
+            HStack(spacing: 6) {
+                Image(systemName: "arrow.turn.down.right")
+                    .font(.system(size: 9)).foregroundStyle(.tertiary)
+                TextField("", text: $draft)
+                    .textFieldStyle(.roundedBorder)
+                    .font(.system(size: 11.5, design: .monospaced))
+                    .focused($focused)
+                    .onSubmit(commit)
+                Button(tr("저장", "Save"), action: commit).controlSize(.small)
+                Button(tr("취소", "Cancel")) { editing = false }.controlSize(.small)
+            }
+        } else {
+            HStack(alignment: .top, spacing: 6) {
+                Image(systemName: "arrow.turn.down.right")
+                    .font(.system(size: 9)).foregroundStyle(.tertiary).padding(.top, 2)
+                FilenameView(name: name, isProposal: true)
+                    .strikethrough(skipped, color: .secondary)
+            }
+        }
+    }
+
+    @ViewBuilder private var actions: some View {
+        if !row.hasError, !editing {
+            HStack(spacing: 4) {
+                Button {
+                    draft = name
+                    editing = true
+                    focused = true
+                } label: {
+                    Image(systemName: "pencil")
+                }
+                .buttonStyle(.borderless)
+                .help(tr("이름 고치기", "Edit this name"))
+                .disabled(skipped)
+
+                Button {
+                    state.setSkipped(row, !skipped)
+                } label: {
+                    Image(systemName: skipped ? "arrow.uturn.backward" : "minus.circle")
+                }
+                .buttonStyle(.borderless)
+                .help(skipped
+                      ? tr("다시 포함하기", "Include again")
+                      : tr("이 파일은 바꾸지 않기", "Leave this file alone"))
+            }
+            .font(.system(size: 11))
+            .foregroundStyle(.secondary)
+        }
+    }
+
+    private func commit() {
+        state.editProposal(row, to: draft)
+        editing = false
     }
 }
 

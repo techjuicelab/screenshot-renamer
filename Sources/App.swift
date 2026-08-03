@@ -24,7 +24,9 @@ final class AppState: ObservableObject {
     @Published var latestJournal: (url: URL, date: Date)?
     /// Measured pace for the selected model, read back out of its manifest.
     @Published var throughput: Throughput?
-    private var throughputStamp: String?
+    /// Source paths and review-screen edits, also from the manifest.
+    @Published var manifestIndex = ManifestIndex()
+    private var manifestStamp: String?
 
     /// Publishing the language here — rather than from a separate store — is
     /// what makes a switch redraw every pane: they all observe `AppState`.
@@ -121,23 +123,88 @@ final class AppState: ObservableObject {
             manifest: config.manifestURL(for: config.selectedModel))
         latestJournal = RenameActions.latestJournal(in: config.workDir)
         await rescanFolder()
-        await reloadThroughput()
+        await reloadManifest()
     }
 
     /// Re-parsed only when the manifest actually changed. The refresh timer
     /// fires every 20 seconds and this reads megabytes.
-    func reloadThroughput() async {
+    func reloadManifest(force: Bool = false) async {
         let model = config.selectedModel
         let manifest = config.manifestURL(for: model)
         let attributes = try? FileManager.default.attributesOfItem(atPath: manifest.path)
         let size = (attributes?[.size] as? NSNumber)?.intValue ?? 0
         let modified = (attributes?[.modificationDate] as? Date)?.timeIntervalSince1970 ?? 0
         let stamp = "\(model)|\(size)|\(modified)"
-        guard stamp != throughputStamp else { return }
-        throughputStamp = stamp
-        throughput = await Task.detached(priority: .utility) {
-            ThroughputLoader.load(manifest: manifest, model: model)
+        guard force || stamp != manifestStamp else { return }
+        manifestStamp = stamp
+
+        let loaded = await Task.detached(priority: .utility) {
+            (throughput: ThroughputLoader.load(manifest: manifest, model: model),
+             index: ManifestStore.load(manifest: manifest))
         }.value
+        throughput = loaded.throughput
+        manifestIndex = loaded.index
+    }
+
+    // MARK: - Review edits
+
+    func override(for originalName: String) -> ManifestOverride? {
+        manifestIndex.overrides[originalName.precomposedStringWithCanonicalMapping]
+    }
+
+    /// The name that would actually be applied to this row.
+    func effectiveName(for row: ReviewRow) -> String {
+        override(for: row.original)?.suggestedName.isEmpty == false
+            ? override(for: row.original)!.suggestedName
+            : row.proposed
+    }
+
+    func isSkipped(_ row: ReviewRow) -> Bool {
+        override(for: row.original)?.skip ?? false
+    }
+
+    var skippedCount: Int { rows.filter { isSkipped($0) } .count }
+    var editedCount: Int {
+        rows.filter { row in
+            guard let hit = override(for: row.original), !hit.skip else { return false }
+            return hit.suggestedName != row.proposed
+        }.count
+    }
+
+    /// Rows that `이름 바꾸기` would actually touch.
+    var applicableCount: Int { max(0, rows.count - skippedCount) }
+
+    func editProposal(_ row: ReviewRow, to name: String) {
+        let cleaned = ManifestStore.sanitize(name, keepingExtensionOf: row.original)
+        guard !cleaned.isEmpty else {
+            show(tr("이름이 비어 있습니다.", "The name is empty."), isError: true)
+            return
+        }
+        guard cleaned != effectiveName(for: row) else { return }
+        writeOverride(row, name: cleaned, skip: false)
+    }
+
+    func setSkipped(_ row: ReviewRow, _ skip: Bool) {
+        writeOverride(row, name: skip ? "" : effectiveName(for: row), skip: skip)
+    }
+
+    /// Restores whatever the model last proposed, by writing the analysis name
+    /// back as an override. Rewinding the manifest is not an option — it is
+    /// append-only, and rewriting it would race the pipeline.
+    func resetOverride(_ row: ReviewRow) {
+        writeOverride(row, name: row.proposed, skip: false)
+    }
+
+    private func writeOverride(_ row: ReviewRow, name: String, skip: Bool) {
+        let manifest = config.manifestURL(for: config.selectedModel)
+        do {
+            try ManifestStore.write(
+                originalName: row.original, suggestedName: name, skip: skip,
+                manifest: manifest, index: manifestIndex)
+            Task { await reloadManifest(force: true) }
+        } catch {
+            show(error.localizedDescription, isError: true)
+        }
     }
 
     /// Wall-clock estimate for everything still waiting, at a given resolution.
