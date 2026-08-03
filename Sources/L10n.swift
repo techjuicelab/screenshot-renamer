@@ -75,6 +75,30 @@ enum Fmt {
         String(format: "%.0fGB", value.rounded())
     }
 
+    /// "8초" / "2분 30초" / "2시간 6분" — one unit of precision, never two decimals.
+    static func duration(seconds: Double) -> String {
+        if seconds < 60 {
+            return tr("\(Int(seconds.rounded()))초", "\(Int(seconds.rounded()))s")
+        }
+        if seconds < 3600 {
+            let minutes = Int(seconds / 60)
+            return tr("\(minutes)분", "\(minutes) min")
+        }
+        let hours = Int(seconds / 3600)
+        let minutes = Int((seconds - Double(hours) * 3600) / 60)
+        if minutes == 0 { return tr("\(hours)시간", "\(hours) hr") }
+        return tr("\(hours)시간 \(minutes)분", "\(hours) hr \(minutes) min")
+    }
+
+    /// Per-screenshot pace. Sub-ten values get a decimal because the difference
+    /// between 8 and 8.4 seconds is 200 screenshots' worth of waiting.
+    static func pace(seconds: Double) -> String {
+        let value = seconds < 10
+            ? String(format: "%.1f", seconds)
+            : String(Int(seconds.rounded()))
+        return tr("\(value)초/장", "\(value)s each")
+    }
+
     static func remaining(hours: Double) -> String {
         if hours < 1 {
             let minutes = max(1, Int((hours * 60).rounded()))

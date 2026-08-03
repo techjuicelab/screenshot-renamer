@@ -22,6 +22,9 @@ final class AppState: ObservableObject {
     @Published var candidateCount = 0
     @Published var pendingCount = 0
     @Published var latestJournal: (url: URL, date: Date)?
+    /// Measured pace for the selected model, read back out of its manifest.
+    @Published var throughput: Throughput?
+    private var throughputStamp: String?
 
     /// Publishing the language here — rather than from a separate store — is
     /// what makes a switch redraw every pane: they all observe `AppState`.
@@ -118,6 +121,31 @@ final class AppState: ObservableObject {
             manifest: config.manifestURL(for: config.selectedModel))
         latestJournal = RenameActions.latestJournal(in: config.workDir)
         await rescanFolder()
+        await reloadThroughput()
+    }
+
+    /// Re-parsed only when the manifest actually changed. The refresh timer
+    /// fires every 20 seconds and this reads megabytes.
+    func reloadThroughput() async {
+        let model = config.selectedModel
+        let manifest = config.manifestURL(for: model)
+        let attributes = try? FileManager.default.attributesOfItem(atPath: manifest.path)
+        let size = (attributes?[.size] as? NSNumber)?.intValue ?? 0
+        let modified = (attributes?[.modificationDate] as? Date)?.timeIntervalSince1970 ?? 0
+        let stamp = "\(model)|\(size)|\(modified)"
+        guard stamp != throughputStamp else { return }
+        throughputStamp = stamp
+        throughput = await Task.detached(priority: .utility) {
+            ThroughputLoader.load(manifest: manifest, model: model)
+        }.value
+    }
+
+    /// Wall-clock estimate for everything still waiting, at a given resolution.
+    func projectedSeconds(dimension: Int) -> Double? {
+        guard pendingCount > 0, let pace = throughput?.label(for: dimension)?.seconds else {
+            return nil
+        }
+        return pace * Double(pendingCount)
     }
 
     /// Listing a folder on iCloud Drive is slow enough to stutter the window if

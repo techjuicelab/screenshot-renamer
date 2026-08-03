@@ -306,6 +306,13 @@ struct RunHeroCard: View {
             return tr("모두 분석했습니다. 아래에서 검토한 뒤 이름을 바꾸세요.",
                       "Everything is analyzed. Review below, then rename.")
         }
+        // Answering "how long will this take" before the run starts is the
+        // difference between pressing the button and not.
+        if let projected = state.projectedSeconds(dimension: state.config.maxDimension) {
+            let estimate = Fmt.duration(seconds: projected)
+            return tr("현재 설정으로 약 \(estimate) 예상. 중단해도 다음 실행에서 이어집니다.",
+                      "About \(estimate) at the current settings. Stopping is safe — the next run resumes.")
+        }
         return tr("이미 처리한 파일은 다시 분석하지 않습니다. 중단해도 다음 실행에서 이어집니다.",
                   "Already-processed files are skipped. Stopping is safe — the next run resumes.")
     }
@@ -988,6 +995,31 @@ struct SettingsView: View {
     /// second pass is needed.
     private let dimensions = [1200, 1600, 2000, 2600, 3200]
 
+    /// "2000px · 실측 15초/장" — the number is the whole reason the picker is
+    /// answerable. Measured values come from this folder's manifest; the rest
+    /// are scaled from it and say so.
+    private func resolutionLabel(_ value: Int) -> String {
+        let base = tr("최대 \(value)px", "\(value)px max")
+        guard let (seconds, isMeasured) = state.throughput?.label(for: value) else { return base }
+        let pace = Fmt.pace(seconds: seconds)
+        return isMeasured
+            ? tr("\(base) · 실측 \(pace)", "\(base) · \(pace) measured")
+            : tr("\(base) · 추정 \(pace)", "\(base) · ~\(pace) est.")
+    }
+
+    private var resolutionFooter: String {
+        let rule = tr("해상도를 낮추면 빨라지지만 조밀한 화면에서 글자를 놓칠 수 있습니다. 확신이 낮은 항목은 원본 해상도로 다시 분석합니다.",
+                      "Lower is faster but misses small text in dense screens. Anything the model is unsure about is re-read at full resolution regardless.")
+        guard let throughput = state.throughput, let reference = throughput.reference else {
+            return rule
+        }
+        let source = tr("\(Fmt.count(reference.samples))건 실측 기준 (\(throughput.model)).",
+                        "Based on \(Fmt.count(reference.samples)) measured runs of \(throughput.model).")
+        let caveat = tr("추정치는 모든 이미지가 상한까지 축소된다고 가정하므로, 이미 작은 이미지가 많으면 실제 차이는 이보다 작습니다.",
+                        "Estimates assume every screenshot is larger than the cap; where many are already smaller, the real difference is smaller too.")
+        return "\(rule)\n\(source) \(caveat)"
+    }
+
     var body: some View {
         Form {
             Section {
@@ -1021,15 +1053,21 @@ struct SettingsView: View {
                     set: { state.config.maxDimension = $0 }
                 )) {
                     ForEach(dimensions, id: \.self) { value in
-                        Text(tr("최대 \(value)px", "\(value)px max")).tag(value)
+                        Text(resolutionLabel(value)).tag(value)
+                    }
+                }
+                if let projection = state.projectedSeconds(dimension: state.config.maxDimension) {
+                    LabeledContent(tr("대기 \(Fmt.count(state.pendingCount))장 예상",
+                                      "Estimated for \(Fmt.count(state.pendingCount)) waiting")) {
+                        Text(Fmt.duration(seconds: projection))
+                            .font(.system(size: 12, weight: .medium)).monospacedDigit()
                     }
                 }
                 Picker(tr("언어", "Language"), selection: $state.language) {
                     ForEach(Language.allCases) { Text($0.label).tag($0) }
                 }
             } footer: {
-                Text(tr("해상도를 낮추면 빨라지지만 조밀한 화면에서 글자를 놓칠 수 있습니다. 확신이 낮은 항목은 원본 해상도로 다시 분석합니다.",
-                        "Lower is faster but misses small text in dense screens. Anything the model is unsure about is re-read at full resolution regardless."))
+                Text(resolutionFooter)
                     .font(.system(size: 11)).foregroundStyle(.secondary)
             }
 
