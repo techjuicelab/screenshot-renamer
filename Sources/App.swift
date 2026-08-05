@@ -2,11 +2,27 @@ import AppKit
 import Combine
 import SwiftUI
 
+// Sparkle is embedded by build.sh. Guarded so that a build without it — no
+// network on a first build, or an explicitly stripped-down one — still
+// compiles, just without update checking.
+#if canImport(Sparkle)
+import Sparkle
+#endif
+
 @MainActor
 final class AppState: ObservableObject {
     let config = ConfigStore()
     let runner = PipelineRunner()
     private let ollama = OllamaClient()
+
+    #if canImport(Sparkle)
+    /// `AppState` is created once, at launch, and lives as long as the app, so
+    /// it is the natural owner of the updater. Started eagerly rather than
+    /// lazily: the scheduled background check only runs while the updater is
+    /// alive, and nothing else would ever construct it.
+    private let updaterController = SPUStandardUpdaterController(
+        startingUpdater: true, updaterDelegate: nil, userDriverDelegate: nil)
+    #endif
 
     @Published var pane: Pane = .run
     @Published var ollamaReachable = true
@@ -408,6 +424,18 @@ final class AppState: ObservableObject {
     func show(_ text: String, isError: Bool = false) {
         banner = Banner(text: text, isError: isError)
     }
+
+    // MARK: - Updates
+
+    #if canImport(Sparkle)
+    /// Sparkle puts its progress and release-notes UI in windows of its own.
+    /// Activating first keeps them in front of the main window instead of
+    /// behind it, whichever app the menu was reached from.
+    func checkForUpdates() {
+        NSApp.activate(ignoringOtherApps: true)
+        updaterController.checkForUpdates(nil)
+    }
+    #endif
 }
 
 @main
@@ -426,6 +454,15 @@ struct ScreenshotRenamerApp: App {
             // The file menu's default "New"/"Close" entries mean nothing in a
             // single-window utility; what the keyboard should reach is the work.
             CommandGroup(replacing: .newItem) {}
+            #if canImport(Sparkle)
+            // Right under "About Screenshot Renamer" — where a Mac user goes
+            // looking for this, and where every self-updating app puts it.
+            CommandGroup(after: .appInfo) {
+                Button(tr("업데이트 확인…", "Check for Updates…")) {
+                    state.checkForUpdates()
+                }
+            }
+            #endif
             CommandMenu(tr("분석", "Analysis")) {
                 Button(tr("분석 시작", "Start analysis")) { state.startRun() }
                     .keyboardShortcut(.return, modifiers: .command)

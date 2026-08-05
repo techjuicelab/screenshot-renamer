@@ -14,10 +14,90 @@ BUNDLE_ID="${BUNDLE_ID:-com.techjuicelab.screenshotrenamer}"
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$RESOURCES"
 
+# Sparkle — the auto-updater, embedded in the bundle. If it cannot be fetched
+# (offline, say) the build still succeeds: the Swift sources guard the updater on
+# `#if canImport(Sparkle)`, so the app simply ships without update checking
+# rather than failing to build.
+SPARKLE_VERSION=2.9.5
+SPARKLE_SHA256=015336b601493e05c237964954bff6191370003d94edefe663724c88840d73cc
+# Only the signed archive is cached, never an extracted tree. ~/Library/Caches is
+# ordinary user-writable space with no TCC protection — unlike the source repo,
+# anything running as this user can write there without a consent prompt — and
+# whatever comes out of it is re-signed with the release certificate and shipped.
+# A tree cached between runs would therefore be a place to drop code that we then
+# sign ourselves. Re-verifying costs 60ms and re-extracting 840ms.
+SPARKLE_TARBALL="$HOME/Library/Caches/space.techjuicelab.sparkle/Sparkle-${SPARKLE_VERSION}.tar.xz"
+
+SPARKLE_FRAMEWORKS=""
+
+sparkle_fetch() {
+  # An explicit override wins, so release.sh can hand down a copy it has already
+  # verified instead of every build re-doing the work.
+  if [ -n "${SPARKLE_DIR:-}" ] && [ -d "$SPARKLE_DIR/Sparkle.framework" ]; then
+    print -r -- "$SPARKLE_DIR"
+    return 0
+  fi
+
+  mkdir -p "$(dirname "$SPARKLE_TARBALL")"
+  if [ ! -f "$SPARKLE_TARBALL" ]; then
+    curl -fsSL -o "$SPARKLE_TARBALL" \
+      "https://github.com/sparkle-project/Sparkle/releases/download/${SPARKLE_VERSION}/Sparkle-${SPARKLE_VERSION}.tar.xz" \
+      || { rm -f "$SPARKLE_TARBALL"; return 1; }
+  fi
+
+  # Checked on every build, not once at download time. The pinned hash is the
+  # trust anchor, so verifying a cached archive is exactly as strong as fetching
+  # it again.
+  local actual
+  actual=$(shasum -a 256 "$SPARKLE_TARBALL" | awk '{print $1}')
+  if [ "$actual" != "$SPARKLE_SHA256" ]; then
+    print -u2 "error:     Sparkle archive failed verification (expected $SPARKLE_SHA256, got $actual)"
+    rm -f "$SPARKLE_TARBALL"
+    return 1
+  fi
+
+  local dir
+  dir=$(mktemp -d "${TMPDIR:-/tmp}/sparkle-XXXXXX") || return 1
+  if ! tar -xf "$SPARKLE_TARBALL" -C "$dir" || [ ! -d "$dir/Sparkle.framework" ]; then
+    rm -rf "$dir"
+    return 1
+  fi
+  print -r -- "$dir"
+}
+
+sparkle_embed() {
+  local src
+  if ! src=$(sparkle_fetch); then
+    print "sparkle:   unavailable — building without the auto-updater"
+    return 0
+  fi
+  mkdir -p "$APP/Contents/Frameworks"
+  ditto "$src/Sparkle.framework" "$APP/Contents/Frameworks/Sparkle.framework"
+  SPARKLE_FRAMEWORKS="$APP/Contents/Frameworks"
+  # Clean up here, via $src, and not through a variable set inside
+  # sparkle_fetch: that function runs in a command substitution, so any
+  # assignment it makes dies with the subshell and the extracted tree would
+  # survive every build — which is exactly what "never cache a tree" forbids.
+  # A SPARKLE_DIR handed down by release.sh belongs to the caller, so never
+  # remove that one.
+  if [ -n "$src" ] && [ "$src" != "${SPARKLE_DIR:-}" ]; then
+    rm -rf "$src"
+  fi
+  print "sparkle:   ${SPARKLE_VERSION} embedded"
+}
+
+sparkle_embed
+
+SPARKLE_FLAGS=()
+if [ -n "$SPARKLE_FRAMEWORKS" ]; then
+  SPARKLE_FLAGS=(-F "$SPARKLE_FRAMEWORKS" -framework Sparkle
+                 -Xlinker -rpath -Xlinker @executable_path/../Frameworks)
+fi
+
 # SwiftUI here needs macOS 14: Settings' openSettings environment action and the
 # two-parameter onChange are both 14+. Apple Silicon only — a universal build
 # would double compile time for machines this never targets.
-swiftc -O -target arm64-apple-macos14.0 -o "$BIN" Sources/*.swift
+swiftc -O -target arm64-apple-macos14.0 "${SPARKLE_FLAGS[@]}" -o "$BIN" Sources/*.swift
 
 cat > "$APP/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
@@ -41,6 +121,15 @@ cat > "$APP/Contents/Info.plist" <<PLIST
 	<key>LSMinimumSystemVersion</key><string>14.0</string>
 	<key>NSHighResolutionCapable</key><true/>
 	<key>NSPrincipalClass</key><string>NSApplication</string>
+	<!-- Sparkle. SUPublicEDKey is what makes an update trustworthy: Sparkle
+	     accepts a download only if its EdDSA signature verifies against the key
+	     the *installed* copy shipped with. Changing either of these two values
+	     strands everyone running an older build, so they are effectively
+	     permanent once a version is out. -->
+	<key>SUFeedURL</key><string>https://raw.githubusercontent.com/techjuicelab/screenshot-renamer/main/appcast.xml</string>
+	<key>SUPublicEDKey</key><string>Efqk/yyyq+Br71amu6/POKoiYz6RH4cpOhE7cpva94Q=</string>
+	<key>SUEnableAutomaticChecks</key><true/>
+	<key>SUScheduledCheckInterval</key><integer>86400</integer>
 </dict>
 </plist>
 PLIST
@@ -86,14 +175,39 @@ fi
 # (`designated => cdhash H"…"`), so a rebuilt binary is an app TCC has never
 # seen. A certificate moves the requirement onto the certificate, which does
 # not change when the code does. Run ./tools/make-signing-cert.sh to create one.
-SIGN_IDENTITY="${SIGN_IDENTITY:-TechJuice Local Code Signing}"
+#
+# CODESIGN_IDENTITY takes precedence over SIGN_IDENTITY so a release script can
+# inject its own certificate without disturbing the local-build convention that
+# make-signing-cert.sh prints.
+SIGN_IDENTITY="${CODESIGN_IDENTITY:-${SIGN_IDENTITY:-TechJuice Local Code Signing}}"
 if security find-identity -v -p codesigning 2>/dev/null | grep -qF "$SIGN_IDENTITY"; then
-  codesign --force --sign "$SIGN_IDENTITY" "$APP"
   STABLE_IDENTITY=1
 else
-  codesign --force --sign - "$APP"
+  SIGN_IDENTITY=-
   STABLE_IDENTITY=0
 fi
+
+# Sign inside out. codesign seals nested bundles into the outer signature, so
+# Sparkle's updater app, helper tool and XPC services have to carry our
+# signature before the app is signed over them. Getting this backwards builds
+# and installs fine, then fails at the moment an update is applied.
+#
+# No --options runtime: the app is not notarized, so a hardened runtime buys
+# nothing here and its library validation is what breaks loading an embedded
+# framework signed by a local identity.
+if [ -d "$APP/Contents/Frameworks/Sparkle.framework" ]; then
+  for nested in \
+      "$APP/Contents/Frameworks/Sparkle.framework/Versions/B/XPCServices/Downloader.xpc" \
+      "$APP/Contents/Frameworks/Sparkle.framework/Versions/B/XPCServices/Installer.xpc" \
+      "$APP/Contents/Frameworks/Sparkle.framework/Versions/B/Updater.app" \
+      "$APP/Contents/Frameworks/Sparkle.framework/Versions/B/Autoupdate"; do
+    [ -e "$nested" ] || continue
+    codesign --force --sign "$SIGN_IDENTITY" --timestamp=none "$nested"
+  done
+  codesign --force --sign "$SIGN_IDENTITY" --timestamp=none \
+    "$APP/Contents/Frameworks/Sparkle.framework/Versions/B"
+fi
+codesign --force --sign "$SIGN_IDENTITY" --timestamp=none "$APP"
 
 NEW_CDHASH=$(codesign -dvvv "$APP" 2>&1 | awk -F= '/^CDHash/{print $2}')
 OLD_CDHASH=$(codesign -dvvv "$HOME/Applications/$APP" 2>&1 | awk -F= '/^CDHash/{print $2}')
