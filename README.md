@@ -51,7 +51,7 @@ Requires **macOS 14+**, Apple silicon, and [Ollama](https://ollama.com) running.
 git clone https://github.com/techjuicelab/screenshot-renamer.git
 cd screenshot-renamer
 ./build.sh
-open ~/Applications/ScreenshotRenamer.app
+open -a ScreenshotRenamer
 ```
 
 No dependencies — one `swiftc` invocation and an ad-hoc signature. No package

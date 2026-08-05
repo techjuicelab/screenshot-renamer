@@ -209,20 +209,50 @@ if [ -d "$APP/Contents/Frameworks/Sparkle.framework" ]; then
 fi
 codesign --force --sign "$SIGN_IDENTITY" --timestamp=none "$APP"
 
-NEW_CDHASH=$(codesign -dvvv "$APP" 2>&1 | awk -F= '/^CDHash/{print $2}')
-OLD_CDHASH=$(codesign -dvvv "$HOME/Applications/$APP" 2>&1 | awk -F= '/^CDHash/{print $2}')
-mkdir -p "$HOME/Applications"
-rm -rf "$HOME/Applications/$APP"
-ditto "$APP" "$HOME/Applications/$APP"
-LSREGISTER=/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister
-[ -x "$LSREGISTER" ] && "$LSREGISTER" -f "$HOME/Applications/$APP" || true
+# /Applications is the expected home for an app and needs no sudo for admin
+# users; fall back to ~/Applications on a locked-down machine. Override with:
+#   SR_INSTALL_DIR=~/Applications ./build.sh
+INSTALL_DIR="${SR_INSTALL_DIR:-}"
+if [ -z "$INSTALL_DIR" ]; then
+  if [ -w /Applications ]; then
+    INSTALL_DIR=/Applications
+  else
+    INSTALL_DIR="$HOME/Applications"
+  fi
+fi
+INSTALL_DIR="${INSTALL_DIR%/}"
+INSTALLED="$INSTALL_DIR/$APP"
 
-# Keep exactly one registered copy so `open -a` can never resolve ambiguously.
+NEW_CDHASH=$(codesign -dvvv "$APP" 2>&1 | awk -F= '/^CDHash/{print $2}')
+# The previous install may sit at either Applications location (installs went to
+# ~/Applications before the move to /Applications); whichever exists speaks for
+# the permissions the user already granted.
+OLD_CDHASH=""
+for existing in "$INSTALLED" "/Applications/$APP" "$HOME/Applications/$APP"; do
+  [ -e "$existing" ] || continue
+  OLD_CDHASH=$(codesign -dvvv "$existing" 2>&1 | awk -F= '/^CDHash/{print $2}')
+  break
+done
+mkdir -p "$INSTALL_DIR"
+rm -rf "$INSTALLED"
+ditto "$APP" "$INSTALLED"
+LSREGISTER=/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister
+[ -x "$LSREGISTER" ] && "$LSREGISTER" -f "$INSTALLED" || true
+
+# Keep exactly one registered copy so `open -a` can never resolve ambiguously —
+# drop the build-tree bundle and any copy at the other Applications location.
 [ -x "$LSREGISTER" ] && "$LSREGISTER" -f -u "$PWD/$APP" || true
 rm -rf "$APP"
+for other in /Applications "$HOME/Applications"; do
+  [ "$other" = "$INSTALL_DIR" ] && continue
+  [ -e "$other/$APP" ] || continue
+  [ -x "$LSREGISTER" ] && "$LSREGISTER" -f -u "$other/$APP" || true
+  rm -rf "$other/$APP"
+  echo "cleanup:   removed the earlier install at $other/$APP"
+done
 
-echo "installed: $HOME/Applications/$APP"
-echo "launch:    open \"\$HOME/Applications/$APP\""
+echo "installed: $INSTALLED"
+echo "launch:    open -a ScreenshotRenamer"
 
 if [ "$STABLE_IDENTITY" = "1" ]; then
   # Nothing to reset: the grant is tied to the certificate, so it outlives the

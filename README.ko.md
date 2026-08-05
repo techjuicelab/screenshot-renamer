@@ -49,7 +49,7 @@ Screenshot 2026-03-27 at 7.51.03 PM.png
 git clone https://github.com/techjuicelab/screenshot-renamer.git
 cd screenshot-renamer
 ./build.sh
-open ~/Applications/ScreenshotRenamer.app
+open -a ScreenshotRenamer
 ```
 
 의존성이 없습니다 — `swiftc` 한 번과 ad-hoc 서명이 전부입니다. 패키지 매니저도 Xcode
