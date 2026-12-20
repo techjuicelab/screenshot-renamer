@@ -52,8 +52,11 @@ cd screenshot-renamer
 open -a ScreenshotRenamer
 ```
 
-의존성이 없습니다 — `swiftc` 한 번과 ad-hoc 서명이 전부입니다. 패키지 매니저도 Xcode
-프로젝트도 없습니다.
+`swiftc` 한 번이면 됩니다 — 패키지 매니저도 Xcode 프로젝트도 없습니다. `build.sh`가
+내려받는 것은 [Sparkle](https://sparkle-project.org) 2.9.5 자동 업데이트 프레임워크
+하나뿐이고, 고정된 SHA-256으로 검증합니다. 받을 수 없으면 빌드는 그대로 성공하고 업데이트
+확인만 빠집니다. 앱은 `/Applications`에 설치되고(쓸 수 없으면 `~/Applications`,
+`SR_INSTALL_DIR`로 지정 가능), 로컬 서명 인증서가 없으면 ad-hoc으로 서명됩니다(아래 참고).
 
 처음 실행하면 macOS가 스크린샷을 저장하는 위치(`com.apple.screencapture location`,
 바꾸지 않았다면 데스크탑)를 감시합니다. 왼쪽 아래에서 언제든 다른 폴더로 바꿀 수 있습니다.
@@ -149,6 +152,7 @@ tools/            아이콘 생성, 로컬 서명 인증서
 - `latest` 태그는 크기를 보장하지 않습니다. 메모리가 빠듯하면 태그를 고정하세요
 - 파이프라인은 `/usr/bin/python3`(시스템 파이썬)과 `sips`를 씁니다. 서드파티 패키지는 필요 없습니다
 - 앱은 샌드박스도 공증도 되어 있지 않습니다. 쓰는 사람이 직접 빌드하는 것을 전제로 합니다
+- 업데이트: Sparkle이 들어간 빌드는 하루 한 번, 그리고 앱 메뉴의 **업데이트 확인…**에서 이 저장소의 `appcast.xml`(raw.githubusercontent.com)을 확인합니다. 업데이트는 GitHub Releases에서 내려받고 EdDSA 서명이 맞을 때만 설치합니다. 스크린샷과 파일명은 Ollama 데몬 말고는 어디에도 보내지 않습니다
 
 ## 라이선스
 

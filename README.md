@@ -54,8 +54,13 @@ cd screenshot-renamer
 open -a ScreenshotRenamer
 ```
 
-No dependencies — one `swiftc` invocation and an ad-hoc signature. No package
-manager, no Xcode project.
+One `swiftc` invocation — no package manager, no Xcode project. The only thing
+`build.sh` fetches is the [Sparkle](https://sparkle-project.org) 2.9.5
+auto-updater, checked against a pinned SHA-256; if it cannot be downloaded the
+build still succeeds, just without update checking. The app is installed to
+`/Applications` (`~/Applications` if that is not writable; override with
+`SR_INSTALL_DIR`) and signed ad-hoc unless a local signing certificate exists
+(see below).
 
 On first launch it watches wherever macOS saves screenshots
 (`com.apple.screencapture location`, the Desktop unless you changed it). Pick a
@@ -161,6 +166,7 @@ default; pick one in Settings (⌘,).
 - A `latest` tag guarantees nothing about size. Pin the tag if memory is tight
 - The pipeline uses `/usr/bin/python3` (the system Python) and `sips`; no third-party packages
 - The app is neither sandboxed nor notarized. It is meant to be built by the person running it
+- Updates: with Sparkle embedded, the app checks this repository's `appcast.xml` (on raw.githubusercontent.com) once a day and from **Check for Updates…** in the app menu; an update is downloaded from GitHub Releases and installed only if its EdDSA signature verifies. Screenshots and filenames are never sent anywhere but your Ollama daemon
 
 ## License
 
